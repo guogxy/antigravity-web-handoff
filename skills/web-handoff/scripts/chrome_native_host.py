@@ -1,0 +1,177 @@
+#!/usr/bin/python3
+"""Chrome Native Messaging host bridging Antigravity Web Handoff to the background Chrome extension."""
+
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import threading
+import time
+import uuid
+
+
+def bridge_dir():
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    directory = base / "web-handoff" / "bridges"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
+
+
+class NativeMessagingHost:
+    def __init__(self, stdin_buf=None, stdout_buf=None, sock_path=None):
+        self.stdin_buf = stdin_buf if stdin_buf is not None else sys.stdin.buffer
+        self.stdout_buf = stdout_buf if stdout_buf is not None else sys.stdout.buffer
+        self.sock_path = Path(sock_path) if sock_path else (bridge_dir() / f"host-{os.getpid()}.sock")
+        self.write_lock = threading.Lock()
+        self.pending_lock = threading.Lock()
+        self.pending = {}
+        self.stop_event = threading.Event()
+        self.extension_info = {"pid": os.getpid(), "sock": str(self.sock_path), "started_at": int(time.time())}
+        self.server_sock = None
+
+    def send_to_chrome(self, message):
+        encoded = json.dumps(message, ensure_ascii=False).encode("utf-8")
+        frame = struct.pack("<I", len(encoded)) + encoded
+        with self.write_lock:
+            self.stdout_buf.write(frame)
+            self.stdout_buf.flush()
+
+    def read_from_chrome(self):
+        raw_len = self.stdin_buf.read(4)
+        if not raw_len or len(raw_len) < 4:
+            return None
+        msg_len = struct.unpack("<I", raw_len)[0]
+        if msg_len == 0 or msg_len > 32 * 1024 * 1024:
+            return None
+        chunks = []
+        remaining = msg_len
+        while remaining > 0:
+            chunk = self.stdin_buf.read(remaining)
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return json.loads(b"".join(chunks).decode("utf-8"))
+
+    def forward_request(self, payload, timeout=140.0):
+        req_id = uuid.uuid4().hex
+        event = threading.Event()
+        holder = {}
+        with self.pending_lock:
+            self.pending[req_id] = (event, holder)
+        try:
+            outbound = dict(payload)
+            outbound["request_id"] = req_id
+            self.send_to_chrome(outbound)
+            if not event.wait(timeout):
+                return {"ok": False, "payload": {"outcome": "error", "detail": "Timed out waiting for Chrome extension."}}
+            return holder.get("response") or {"ok": False, "payload": {"outcome": "error", "detail": "Chrome host closed."}}
+        except OSError as exc:
+            return {"ok": False, "payload": {"outcome": "error", "detail": f"Native pipe error: {exc}"}}
+        finally:
+            with self.pending_lock:
+                self.pending.pop(req_id, None)
+
+    def handle_client(self, conn):
+        try:
+            conn.settimeout(150.0)
+            data = bytearray()
+            while len(data) < 16 * 1024 * 1024:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if b"\n" in chunk:
+                    break
+            raw = bytes(data).split(b"\n", 1)[0].strip()
+            if not raw:
+                return
+            req = json.loads(raw.decode("utf-8"))
+            timeout = float(req.pop("_timeout", 140.0)) if isinstance(req, dict) else 140.0
+            resp = self.forward_request(req, timeout=timeout)
+            wire = (json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8")
+            conn.sendall(wire)
+        except Exception as exc:
+            try:
+                err = {"ok": False, "payload": {"outcome": "error", "detail": str(exc)}}
+                conn.sendall((json.dumps(err, ensure_ascii=False) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def serve_unix_socket(self):
+        self.sock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.sock_path.unlink(missing_ok=True)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(self.sock_path))
+        os.chmod(self.sock_path, 0o600)
+        srv.listen(32)
+        srv.settimeout(0.5)
+        self.server_sock = srv
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            worker = threading.Thread(target=self.handle_client, args=(conn,), daemon=True)
+            worker.start()
+
+    def run(self):
+        sock_thread = threading.Thread(target=self.serve_unix_socket, daemon=True)
+        sock_thread.start()
+        try:
+            while not self.stop_event.is_set():
+                msg = self.read_from_chrome()
+                if msg is None:
+                    break
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("event") == "hello":
+                    self.extension_info["extension_id"] = msg.get("extension_id")
+                    self.extension_info["version"] = msg.get("version")
+                    continue
+                req_id = msg.get("request_id")
+                if not req_id:
+                    continue
+                with self.pending_lock:
+                    entry = self.pending.get(req_id)
+                if entry is not None:
+                    event, holder = entry
+                    holder["response"] = msg
+                    event.set()
+        finally:
+            self.shutdown()
+
+    def shutdown(self):
+        self.stop_event.set()
+        if self.server_sock is not None:
+            try:
+                self.server_sock.close()
+            except OSError:
+                pass
+        with self.pending_lock:
+            for event, holder in self.pending.values():
+                holder.setdefault("response", {"ok": False, "payload": {"outcome": "error", "detail": "Chrome extension disconnected."}})
+                event.set()
+        try:
+            self.sock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def main():
+    host = NativeMessagingHost()
+    host.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

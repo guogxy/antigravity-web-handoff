@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Web Handoff Background Bridge (1-8 Groups)",
+  "short_name": "Web Handoff",
+  "version": "1.3.0",
+  "description": "Background Chrome Tab Groups (1-8) controller for Antigravity Web Handoff. Runs Gemini, ChatGPT, and Grok tasks without stealing foreground focus.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqoglAzgkkF7RvbGzU/XAEvfigoAgziwxx8W7bAPRcAyUw9nidfrQgA/SF5h6WMBUtp+20335dM+Nroh9UNZyvR+j2PHf956o1Nb6SgQZmwIGXeJjMUbRPaDzTUONSHiXjGw+a1Ef62Bc3Lt1ILzSIpESp6FcwSfTs3I6YaBaf+yPG9IQwncQ7wv8bGUEUETEmBgY/CpFyi1UdjT5gj3NTizGpDPMV3u2wPckEKxpueelhQMl7BntCMLr6lamO75/8N6Sv+hU2dmi+bd7gbc9nURo5ziIJAr+MtjLFILNfNEyLun4AaezpERSqbChzfAH+ZLDNhkQ3ydSHZs3zQToawIDAQAB",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "nativeMessaging",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "https://chatgpt.com/*",
+    "https://grok.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Web Handoff (Groups 1-8)",
+    "default_popup": "popup.html"
+  }
+}

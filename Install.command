@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install this extracted plugin in the user's Antigravity profile.
+# Install this extracted plugin in the user's Antigravity profile and register its Chrome Native Messaging bridge.
 set -eu
 
 source_dir="$(cd "$(dirname "$0")" && pwd -P)"
@@ -14,8 +14,6 @@ if [[ ! -f "$source_dir/skills/$skill_name/SKILL.md" || ! -f "$source_dir/plugin
   exit 1
 fi
 
-# Stage only the files distributed by this skill. Keep examples, workspace
-# rules, Git history, and integration credentials out of the installed plugin.
 mkdir -p "$config_dir/plugins"
 lock="$config_dir/.$plugin_name-install.lock"
 if ! /usr/bin/shlock -p "$$" -f "$lock"; then
@@ -49,34 +47,34 @@ bundle="$stage/$plugin_name"
 mkdir -p "$bundle/skills"
 cp "$source_dir/plugin.json" "$source_dir/LICENSE" "$bundle/"
 cp -R "$source_dir/skills/$skill_name" "$bundle/skills/"
+chmod +x "$bundle/skills/$skill_name/scripts/chrome_native_host.py"
 
-if [[ -d "$destination" ]] && diff -qr -x __pycache__ -x .DS_Store "$bundle" "$destination" >/dev/null; then
-  echo '此版本已经安装。'
-  exit 0
-fi
-
-# Finder launches can have a shorter PATH than interactive shells.
-agy="$(command -v agy || true)"
-if [[ -z "$agy" ]]; then
-  for candidate in "$HOME/.local/bin/agy" /Applications/Antigravity.app/Contents/Resources/bin/agy; do
-    if [[ -x "$candidate" ]]; then
-      agy="$candidate"
-      break
-    fi
-  done
-fi
-
-if [[ -n "$agy" ]]; then
-  "$agy" plugin validate --strict "$bundle"
-  "$agy" plugin install "$bundle"
-else
-  # Antigravity App discovers global plugins in ~/.gemini/config/plugins/.
-  # Keep the prior installation outside that directory if this is an update.
-  if [[ -d "$destination" ]]; then
-    mv "$destination" "$stage/previous"
-    echo "已保留上一份插件：$stage/previous"
+if [[ ! -d "$destination" ]] || ! diff -qr -x __pycache__ -x .DS_Store "$bundle" "$destination" >/dev/null; then
+  agy="$(command -v agy || true)"
+  if [[ -z "$agy" ]]; then
+    for candidate in "$HOME/.local/bin/agy" /Applications/Antigravity.app/Contents/Resources/bin/agy; do
+      if [[ -x "$candidate" ]]; then
+        agy="$candidate"
+        break
+      fi
+    done
   fi
-  mv "$bundle" "$destination"
+
+  if [[ -n "$agy" ]]; then
+    "$agy" plugin validate --strict "$bundle"
+    "$agy" plugin install "$bundle"
+  else
+    if [[ -d "$destination" ]]; then
+      mv "$destination" "$stage/previous"
+      echo "已保留上一份插件：$stage/previous"
+    fi
+    mv "$bundle" "$destination"
+  fi
 fi
 
-echo 'Web Handoff 已就绪。请在 Antigravity 中打开 Git 项目，开启新对话并输入 /web-handoff。'
+chmod +x "$destination/skills/$skill_name/scripts/chrome_native_host.py"
+python3 "$destination/skills/$skill_name/scripts/browser_handoff.py" chrome-setup >/dev/null
+
+echo 'Web Handoff 后台 Chrome 分组插件已安装，并已注册 Native Messaging 宿主。'
+echo "首次启用请打开 Chrome → chrome://extensions → 开启开发者模式 → 加载已解压的扩展程序，选择："
+echo "  $destination/skills/$skill_name/chrome-extension"

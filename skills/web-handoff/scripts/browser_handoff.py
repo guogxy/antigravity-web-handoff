@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan, send, collect, follow up, and verify browser handoffs locally."""
+"""Plan, send, collect, follow up, and verify browser handoffs locally (with background Chrome 1-8 Tab Groups)."""
 
 import argparse
 from contextlib import contextmanager
@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 
+import chrome_bridge
 import handoff
 
 
@@ -23,21 +24,30 @@ ORIGINS = {
     "chatgpt": "https://chatgpt.com",
     "grok": "https://grok.com",
 }
-TARGETS = tuple(f"{browser}/{service}" for browser in BROWSERS for service in ORIGINS)
+GROUP_NUMBERS = chrome_bridge.GROUP_NUMBERS
+BASE_TARGETS = tuple(f"{browser}/{service}" for browser in BROWSERS for service in ORIGINS)
+CHROME_GROUP_TARGETS = tuple(f"chrome/{group}/{service}" for group in GROUP_NUMBERS for service in ORIGINS)
+TARGETS = (*BASE_TARGETS, *CHROME_GROUP_TARGETS)
 NATIVE_TARGETS = ("safari/gemini", "safari/chatgpt", "chrome/gemini", "chrome/chatgpt")
+SEND_TARGETS = (*NATIVE_TARGETS, *CHROME_GROUP_TARGETS)
+DEFAULT_CHROME_GROUPS = {"gemini": "1", "chatgpt": "2", "grok": "3"}
 NATIVE_SOURCE = Path(__file__).resolve().with_name("macos_browser.swift")
 NATIVE_CACHE = Path.home() / "Library" / "Caches" / "antigravity-web-handoff"
 WEB_JOB_ID = re.compile(r"web-[a-f0-9]{24}")
+GROUP_SHORTHAND = re.compile(r"^(?:chrome/)?(?:group[-_]?|g)?([1-8])/(gemini|chatgpt|grok)$", re.IGNORECASE)
 FENCE_PATTERN = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\n]*)\n(.*?)\n[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
-PATH_COMMENT_PATTERN = re.compile(r"^(?://|#|--|/\*+|\<!--)\s*(?:[Ff]ile|[Pp]ath)\s*:\s*([^\s*>-]+)")
+PATH_COMMENT_PATTERN = re.compile(r"^(?://|#|--|/\*+|<!--)\s*(?:[Ff]ile|[Pp]ath)\s*:\s*([^\s*>-]+)")
 DIFF_TARGET_PATTERN = re.compile(r"^\+\+\+\s+(?:b/)?([^\t\n]+)", re.MULTILINE)
 PRESERVED_SLOT_KEYS = (
     "browser",
+    "group",
     "service",
     "origin",
     "identity",
     "subtask",
     "chat_url",
+    "tab_id",
+    "transport",
     "rounds",
     "latest_round",
     "replies",
@@ -68,6 +78,40 @@ LANG_EXTENSIONS = {
     "c": ".c",
     "cpp": ".cpp",
 }
+
+
+def normalize_target(raw):
+    text = str(raw or "").strip()
+    match = GROUP_SHORTHAND.fullmatch(text)
+    if match:
+        group, service = match.groups()
+        return f"chrome/{group}/{service.lower()}"
+    return text.lower()
+
+
+def parse_target_choice(allowed):
+    allowed_set = set(allowed)
+
+    def _parse(value):
+        norm = normalize_target(value)
+        if norm not in allowed_set:
+            raise argparse.ArgumentTypeError(f"invalid target '{value}'")
+        return norm
+
+    return _parse
+
+
+def parse_target_parts(target):
+    parts = target.split("/")
+    if len(parts) == 3 and parts[0] == "chrome" and parts[1] in GROUP_NUMBERS and parts[2] in ORIGINS:
+        return parts[0], parts[1], parts[2]
+    if len(parts) == 2 and parts[0] in BROWSERS and parts[1] in ORIGINS:
+        return parts[0], None, parts[1]
+    raise handoff.HandoffError(f"Unsupported browser target: {target}")
+
+
+def is_chrome_group_target(target):
+    return target in CHROME_GROUP_TARGETS
 
 
 @contextmanager
@@ -146,23 +190,27 @@ def target_slug(target):
 
 
 def target_details(target, identity):
-    browser, service = target.split("/")
-    return {"browser": browser, "service": service, "origin": ORIGINS[service], "identity": identity}
+    browser, group, service = parse_target_parts(target)
+    info = {"browser": browser, "service": service, "origin": ORIGINS[service], "identity": identity}
+    if group is not None:
+        info["group"] = group
+    return info
 
 
 def normalize_subtask_entry(repo, target, entry):
-    if target not in TARGETS:
+    norm_target = normalize_target(target)
+    if norm_target not in TARGETS:
         raise handoff.HandoffError(f"Unsupported browser target in subtask: {target}")
     if isinstance(entry, str):
         question = entry.replace("\r\n", "\n").strip()
         if not question:
-            raise handoff.HandoffError(f"Subtask for {target} must have a nonempty question")
-        return {"question": question}
+            raise handoff.HandoffError(f"Subtask for {norm_target} must have a nonempty question")
+        return norm_target, {"question": question}
     if not isinstance(entry, dict):
-        raise handoff.HandoffError(f"Subtask for {target} must be a string or object")
+        raise handoff.HandoffError(f"Subtask for {norm_target} must be a string or object")
     question = str(entry.get("question", "")).replace("\r\n", "\n").strip()
     if not question:
-        raise handoff.HandoffError(f"Subtask for {target} must include a nonempty 'question'")
+        raise handoff.HandoffError(f"Subtask for {norm_target} must include a nonempty 'question'")
     normalized = {"question": question}
     for key in ("role", "acceptance"):
         val = entry.get(key)
@@ -173,7 +221,7 @@ def normalize_subtask_entry(repo, target, entry):
     files = entry.get("context_files")
     if files is not None:
         if not isinstance(files, list) or any(not isinstance(item, str) or not item.strip() for item in files):
-            raise handoff.HandoffError(f"context_files for {target} must be a list of relative paths")
+            raise handoff.HandoffError(f"context_files for {norm_target} must be a list of relative paths")
         root = repo.root.resolve()
         validated = []
         excerpts = {}
@@ -195,7 +243,7 @@ def normalize_subtask_entry(repo, target, entry):
             normalized["context_files"] = validated
         if excerpts:
             normalized["excerpts"] = excerpts
-    return normalized
+    return norm_target, normalized
 
 
 def parse_subtasks(repo, args):
@@ -212,15 +260,16 @@ def parse_subtasks(repo, args):
         if not isinstance(raw_map, dict) or not raw_map:
             raise handoff.HandoffError("Tasks file must provide a nonempty 'subtasks' object")
         for target, spec in raw_map.items():
-            subtasks[target] = normalize_subtask_entry(repo, target, spec)
+            norm_target, normalized_spec = normalize_subtask_entry(repo, target, spec)
+            subtasks[norm_target] = normalized_spec
 
     cli_subtasks = getattr(args, "subtask", None) or []
     for item in cli_subtasks:
         if "=" not in item:
-            raise handoff.HandoffError("Use TARGET=QUESTION format for --subtask, e.g. safari/gemini=...")
+            raise handoff.HandoffError("Use TARGET=QUESTION format for --subtask, e.g. chrome/1/gemini=...")
         target, text = item.split("=", 1)
-        target = target.strip()
-        subtasks[target] = normalize_subtask_entry(repo, target, text)
+        norm_target, normalized_spec = normalize_subtask_entry(repo, target, text)
+        subtasks[norm_target] = normalized_spec
 
     return overall_question, subtasks
 
@@ -267,22 +316,24 @@ def job_view(job, state):
 
 
 def selected_target(state, target):
+    norm_target = normalize_target(target)
     try:
-        return state["targets"][target]
+        return state["targets"][norm_target]
     except KeyError:
-        raise handoff.HandoffError(f"Plan target {target} for this job first") from None
+        raise handoff.HandoffError(f"Plan target {norm_target} for this job first") from None
 
 
 def bind(repo, args):
+    target = normalize_target(args.target)
     identity = args.identity.strip()
     if not identity or not identity.isprintable():
         raise handoff.HandoffError("Provide a visible identity label on one line")
     with locked_bindings(repo) as path:
         state = read_bindings(path)
-        if state["bindings"].get(args.target) != identity:
-            state["bindings"][args.target] = identity
+        if state["bindings"].get(target) != identity:
+            state["bindings"][target] = identity
             handoff.save_job(path, state)
-    return {"target": args.target, **target_details(args.target, identity)}
+    return {"target": target, **target_details(target, identity)}
 
 
 def add_targets(repo, path, state, selected, current_accounts, subtasks=None):
@@ -317,7 +368,7 @@ def add_targets(repo, path, state, selected, current_accounts, subtasks=None):
 
 
 def save_plan(repo, job_id, selected, web_brief=None, current_accounts=False, subtasks=None):
-    requested = list(dict.fromkeys(selected))
+    requested = list(dict.fromkeys(normalize_target(t) for t in selected))
     with planned_job(repo, job_id, web_brief) as (job, path, state):
         add_targets(repo, path, state, requested, current_accounts, subtasks=subtasks)
         return {**job_view(job, state), "requested_targets": requested}
@@ -342,7 +393,7 @@ def resolve_question_and_targets(repo, args, allow_empty_targets=False):
     if not question:
         raise handoff.HandoffError("Provide a nonempty question, brief, or subtask specification")
 
-    explicit_targets = getattr(args, "target", None) or []
+    explicit_targets = [normalize_target(t) for t in (getattr(args, "target", None) or [])]
     combined_targets = list(dict.fromkeys([*explicit_targets, *subtasks.keys()]))
     if not combined_targets and not allow_empty_targets:
         raise handoff.HandoffError("Select at least one browser target")
@@ -370,7 +421,7 @@ def start(repo, args, current_accounts=False):
 
 def plan(repo, args):
     _, subtasks = parse_subtasks(repo, args)
-    explicit = getattr(args, "target", None) or []
+    explicit = [normalize_target(t) for t in (getattr(args, "target", None) or [])]
     targets = list(dict.fromkeys([*explicit, *subtasks.keys()]))
     if not targets:
         raise handoff.HandoffError("Specify at least one --target or --subtask/--tasks-file")
@@ -387,13 +438,14 @@ def preserved_slot_fields(slot):
 
 
 def claim(repo, args):
+    target = normalize_target(args.target)
     with planned_job(repo, args.job_id) as (job, path, state):
-        slot = selected_target(state, args.target)
+        slot = selected_target(state, target)
         if slot["status"] not in ("pending", "not-sent"):
             return {
-                **target_view(job, args.target, slot),
+                **target_view(job, target, slot),
                 "job_id": args.job_id,
-                "target": args.target,
+                "target": target,
                 "claimed": False,
                 "claim_id": None,
             }
@@ -406,23 +458,31 @@ def claim(repo, args):
             "attempt": slot.get("attempt", 0) + 1,
             "claimed_at": handoff.timestamp(),
         }
-        state["targets"][args.target] = slot
+        state["targets"][target] = slot
         handoff.save_job(path, state)
-        return {**target_view(job, args.target, slot), "job_id": args.job_id, "target": args.target, "claimed": True}
+        return {**target_view(job, target, slot), "job_id": args.job_id, "target": target, "claimed": True}
 
 
 def record(repo, args):
+    target = normalize_target(args.target)
     receipt = args.receipt.strip()
     if not receipt:
         raise handoff.HandoffError("Provide evidence or a recovery note in --receipt")
     chat_url = getattr(args, "chat_url", None)
+    tab_id = getattr(args, "tab_id", None)
+    group = getattr(args, "group", None)
+    transport = getattr(args, "transport", None)
     with planned_job(repo, args.job_id) as (job, path, state):
-        slot = selected_target(state, args.target)
+        slot = selected_target(state, target)
         if args.claim_id != slot.get("claim_id"):
             raise handoff.HandoffError("The claim ID does not match the target's active handoff")
         if slot["status"] == args.outcome and slot.get("receipt") == receipt:
-            if chat_url and slot.get("chat_url") != chat_url:
-                slot["chat_url"] = chat_url
+            changed = False
+            for k, v in (("chat_url", chat_url), ("tab_id", tab_id), ("group", group), ("transport", transport)):
+                if v is not None and slot.get(k) != v:
+                    slot[k] = v
+                    changed = True
+            if changed:
                 handoff.save_job(path, state)
             return job_view(job, state)
         if slot["status"] not in ("claimed", "uncertain"):
@@ -431,26 +491,33 @@ def record(repo, args):
         slot.update(status=args.outcome, receipt=receipt, recorded_at=handoff.timestamp())
         if chat_url:
             slot["chat_url"] = chat_url
+        if tab_id is not None:
+            slot["tab_id"] = tab_id
+        if group is not None:
+            slot["group"] = group
+        if transport is not None:
+            slot["transport"] = transport
         handoff.save_job(path, state)
         return job_view(job, state)
 
 
 def copy(repo, args):
+    target = normalize_target(args.target)
     with planned_job(repo, args.job_id) as (job, _path, state):
-        slot = selected_target(state, args.target)
-        view = target_view(job, args.target, slot)
+        slot = selected_target(state, target)
+        view = target_view(job, target, slot)
     result = subprocess.run(
         ["pbcopy"], input=view["prompt"], encoding="utf-8", capture_output=True, check=False
     )
     if result.returncode:
         raise handoff.HandoffError("pbcopy could not copy the browser handoff")
-    return {"job_id": args.job_id, "target": args.target, "copied": True,
+    return {"job_id": args.job_id, "target": target, "copied": True,
             "identity": view["identity"], "origin": view["origin"], "status": view["status"]}
 
 
 @contextmanager
 def native_ui_lock():
-    # Both browsers share one macOS foreground and general pasteboard across repositories.
+    # External Safari/Chrome AX operations share one macOS foreground and pasteboard across repositories.
     NATIVE_CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(NATIVE_CACHE / "foreground.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "r+") as lock:
@@ -473,20 +540,195 @@ def invoke_native(request, lock_fd=None):
     )
 
 
+def chrome_bridge_available():
+    try:
+        return bool(chrome_bridge.discover_sockets())
+    except OSError:
+        return False
+
+
+def choose_transport(target, slot=None, requested="auto"):
+    browser, group, _service = parse_target_parts(target)
+    if group is not None:
+        return "chrome-bg"
+    if slot and slot.get("transport") == "chrome-bg":
+        return "chrome-bg"
+    if browser == "chrome":
+        if requested == "chrome-bg":
+            return "chrome-bg"
+        if requested == "native-ax":
+            return "native-ax"
+        if chrome_bridge_available():
+            return "chrome-bg"
+    return "native-ax"
+
+
+def chrome_bg_group(target, slot=None):
+    _browser, group, service = parse_target_parts(target)
+    if group is not None:
+        return group
+    if slot and slot.get("group"):
+        return str(slot["group"])
+    return DEFAULT_CHROME_GROUPS.get(service, "1")
+
+
+def chrome_bg_send(slot):
+    _browser, _group, service = parse_target_parts(slot["target"])
+    group = chrome_bg_group(slot["target"], slot)
+    payload = {
+        "action": "send",
+        "target": slot["target"],
+        "group": group,
+        "service": service,
+        "expected_identity": slot["identity"],
+        "job_id": slot["job_id"],
+        "prompt": slot["prompt"],
+        "collapse_group": slot.get("collapse_group", True),
+    }
+    try:
+        result = chrome_bridge.request(payload, group=group, timeout=75.0)
+    except (OSError, ValueError) as error:
+        return "not-sent", str(error)
+    if not isinstance(result, dict) or result.get("target") != slot["target"]:
+        return "uncertain", "No matching Chrome background bridge receipt. Check Tab Group " + group + " before retrying."
+    outcome = result.get("outcome")
+    receipt = result.get("receipt") or result.get("detail")
+    if outcome not in ("sent", "not-sent", "uncertain") or not isinstance(receipt, str) or not receipt.strip():
+        return "uncertain", "Incomplete Chrome background receipt. Check Tab Group " + group + " before retrying."
+    if outcome == "sent":
+        if not result.get("receipt") or (slot["identity"] and result.get("identity") != slot["identity"]):
+            return "uncertain", "Chrome background confirmation could not be matched."
+    if isinstance(result.get("chat_url"), str) and result["chat_url"].strip():
+        slot["_captured_chat_url"] = result["chat_url"].strip()
+    if result.get("tab_id") is not None:
+        slot["_captured_tab_id"] = result["tab_id"]
+    slot["_captured_group"] = str(result.get("group") or group)
+    slot["_captured_transport"] = "chrome-bg"
+    return outcome, receipt
+
+
+def chrome_bg_collect(slot):
+    _browser, _group, service = parse_target_parts(slot["target"])
+    group = chrome_bg_group(slot["target"], slot)
+    payload = {
+        "action": "collect",
+        "target": slot["target"],
+        "group": group,
+        "service": service,
+        "expected_identity": slot.get("identity"),
+        "job_id": slot["job_id"],
+        "round": slot["round"],
+        "tab_id": slot.get("tab_id"),
+        "chat_url": slot.get("chat_url"),
+    }
+    try:
+        result = chrome_bridge.request(payload, group=group, timeout=45.0)
+    except (OSError, ValueError) as error:
+        return {"outcome": "error", "detail": str(error)}
+    if not isinstance(result, dict) or result.get("target") != slot["target"]:
+        return {"outcome": "error", "detail": "Invalid response from Chrome background bridge during collect."}
+    outcome = result.get("outcome")
+    if outcome == "collected":
+        markdown = result.get("reply_markdown")
+        if not isinstance(markdown, str) or not markdown.strip():
+            return {"outcome": "generating", "detail": "Chrome bridge reported collected without nonempty Markdown."}
+        if slot.get("identity") and result.get("identity") != slot["identity"]:
+            return {"outcome": "error", "detail": "The active Chrome identity did not match the saved binding."}
+        return {
+            "outcome": "collected",
+            "markdown": markdown.replace("\r\n", "\n").strip() + "\n",
+            "format": result.get("reply_format") or "dom-markdown",
+            "receipt": result.get("receipt") or result.get("detail") or "Collected reply from background Chrome tab.",
+            "chat_url": result.get("chat_url") if isinstance(result.get("chat_url"), str) else None,
+            "tab_id": result.get("tab_id"),
+            "group": str(result.get("group") or group),
+        }
+    return {
+        "outcome": outcome or "error",
+        "detail": result.get("detail") or result.get("receipt") or "Could not collect reply from background Chrome tab.",
+        "chat_url": result.get("chat_url") if isinstance(result.get("chat_url"), str) else None,
+        "tab_id": result.get("tab_id"),
+        "group": str(result.get("group") or group),
+    }
+
+
+def chrome_bg_followup(slot):
+    _browser, _group, service = parse_target_parts(slot["target"])
+    group = chrome_bg_group(slot["target"], slot)
+    payload = {
+        "action": "followup",
+        "target": slot["target"],
+        "group": group,
+        "service": service,
+        "expected_identity": slot.get("identity"),
+        "job_id": slot["job_id"],
+        "round": slot["round"],
+        "tab_id": slot.get("tab_id"),
+        "chat_url": slot.get("chat_url"),
+        "prompt": slot["prompt"],
+    }
+    try:
+        result = chrome_bridge.request(payload, group=group, timeout=75.0)
+    except (OSError, ValueError) as error:
+        return "not-sent", str(error), None, None
+    if not isinstance(result, dict) or result.get("target") != slot["target"]:
+        return "uncertain", "No matching Chrome background receipt for follow-up.", None, None
+    outcome = result.get("outcome")
+    receipt = result.get("receipt") or result.get("detail")
+    chat_url = result.get("chat_url") if isinstance(result.get("chat_url"), str) and result["chat_url"].strip() else None
+    tab_id = result.get("tab_id")
+    if outcome not in ("sent", "not-sent", "uncertain") or not isinstance(receipt, str) or not receipt.strip():
+        return "uncertain", "Incomplete Chrome background follow-up receipt.", chat_url, tab_id
+    if outcome == "sent":
+        if not result.get("receipt") or (slot.get("identity") and result.get("identity") != slot["identity"]):
+            return "uncertain", "Chrome background follow-up confirmation could not be matched.", chat_url, tab_id
+    return outcome, receipt, chat_url, tab_id
+
+
+def chrome_bg_reconcile(slot):
+    _browser, _group, service = parse_target_parts(slot["target"])
+    group = chrome_bg_group(slot["target"], slot)
+    payload = {
+        "action": "reconcile",
+        "target": slot["target"],
+        "group": group,
+        "service": service,
+        "expected_identity": slot.get("identity"),
+        "job_id": slot["job_id"],
+        "round": slot["round"],
+        "tab_id": slot.get("tab_id"),
+        "chat_url": slot.get("chat_url"),
+    }
+    try:
+        result = chrome_bridge.request(payload, group=group, timeout=30.0)
+    except (OSError, ValueError) as error:
+        return {"outcome": "error", "detail": str(error)}
+    if not isinstance(result, dict) or result.get("target") != slot["target"]:
+        return {"outcome": "error", "detail": "Invalid reconcile response from Chrome background bridge."}
+    return result
+
+
 def doctor(request_permission=False):
+    bg = chrome_bridge.bridge_status()
     try:
         process = invoke_native({"action": "request-permission" if request_permission else "doctor"})
         result = json.loads(process.stdout)
     except OSError as error:
-        return {"ready": False, "outcome": "not-sent", "detail": str(error)}
+        native_res = {"ready": False, "outcome": "not-sent", "detail": str(error)}
+        if bg["connected"]:
+            return {**native_res, "ready": True, "outcome": "ready", "chrome_background": bg}
+        return {**native_res, "chrome_background": bg}
     except subprocess.TimeoutExpired:
-        return {"ready": False, "outcome": "not-sent", "detail": "The macOS browser preflight timed out."}
+        return {"ready": bg["connected"], "outcome": "ready" if bg["connected"] else "not-sent",
+                "detail": "The macOS browser preflight timed out.", "chrome_background": bg}
     except ValueError:
         result = None
     if not isinstance(result, dict) or result.get("outcome") not in ("ready", "not-sent"):
-        return {"ready": False, "outcome": "not-sent",
-                "detail": "Swift returned no valid preflight. Verify Xcode Command Line Tools and reinstall Web Handoff."}
-    return {**result, "ready": process.returncode == 0 and result["outcome"] == "ready"}
+        return {"ready": bg["connected"], "outcome": "ready" if bg["connected"] else "not-sent",
+                "detail": "Swift returned no valid preflight. Verify Xcode Command Line Tools and reinstall Web Handoff.",
+                "chrome_background": bg}
+    native_ready = process.returncode == 0 and result["outcome"] == "ready"
+    return {**result, "ready": native_ready or bg["connected"], "chrome_background": bg}
 
 
 def native_send(slot, lock_fd):
@@ -685,9 +927,7 @@ def extract_candidates(repo, job_dir, target, round_num, markdown):
             if comment_match:
                 hinted_path = safe_hint_path(comment_match.group(1))
 
-        is_diff = lang in ("diff", "patch") or (
-            "--- " in body and "+++ " in body and "@@ " in body
-        )
+        is_diff = lang in ("diff", "patch") or ("--- " in body and "+++ " in body and "@@ " in body)
         if is_diff and hinted_path is None:
             diff_match = DIFF_TARGET_PATTERN.search(body)
             if diff_match and diff_match.group(1).strip() != "/dev/null":
@@ -723,7 +963,8 @@ def extract_candidates(repo, job_dir, target, round_num, markdown):
     return manifest_path, candidates
 
 
-def store_collected_reply(repo, job_id, target, round_num, markdown, reply_format, receipt, chat_url=None):
+def store_collected_reply(repo, job_id, target, round_num, markdown, reply_format, receipt, chat_url=None, tab_id=None, group=None):
+    target = normalize_target(target)
     clean_md = markdown.replace("\r\n", "\n").strip()
     if not clean_md:
         raise handoff.HandoffError("Collected reply Markdown cannot be empty")
@@ -758,6 +999,10 @@ def store_collected_reply(repo, job_id, target, round_num, markdown, reply_forma
         slot["latest_reply"] = reply_record
         if chat_url:
             slot["chat_url"] = chat_url
+        if tab_id is not None:
+            slot["tab_id"] = tab_id
+        if group is not None:
+            slot["group"] = group
         handoff.save_job(state_path, state)
         return reply_record, job_view(job, state)
 
@@ -778,29 +1023,30 @@ def target_round_status(slot, round_num):
 def collect(repo, args):
     wait_seconds = max(0.0, float(getattr(args, "wait", 0) or 0))
     explicit_round = getattr(args, "round", None)
-    requested_targets = getattr(args, "target", None)
+    requested_targets = [normalize_target(t) for t in (getattr(args, "target", None) or [])]
+    transport_pref = getattr(args, "transport", "auto")
 
     with planned_job(repo, args.job_id) as (_job, _path, state):
         if requested_targets:
             targets = list(dict.fromkeys(requested_targets))
             for t in targets:
                 selected_target(state, t)
-                if t not in NATIVE_TARGETS:
+                if t not in SEND_TARGETS:
                     raise handoff.HandoffError(f"Target {t} uses manual/embedded browser; use import-reply instead.")
         else:
             targets = [
                 t for t, slot in state["targets"].items()
-                if t in NATIVE_TARGETS and target_round_status(slot, explicit_round or target_active_round(slot)) == "sent"
+                if t in SEND_TARGETS and target_round_status(slot, explicit_round or target_active_round(slot)) == "sent"
             ]
             if not targets:
-                raise handoff.HandoffError("No sent external Safari/Chrome targets found to collect for this job.")
+                raise handoff.HandoffError("No sent browser targets found to collect for this job.")
 
     deadline = time.monotonic() + wait_seconds
     results = {}
     while True:
         pending_poll = []
         for target in targets:
-            with planned_job(repo, args.job_id) as (_job, state_path, state):
+            with planned_job(repo, args.job_id) as (_job, _state_path, state):
                 slot = selected_target(state, target)
                 round_num = explicit_round or target_active_round(slot)
                 existing = (slot.get("replies") or {}).get(str(round_num))
@@ -815,22 +1061,34 @@ def collect(repo, args):
                         "detail": f"Round {round_num} is '{r_status or 'not-sent'}'; confirm send before collecting.",
                     }
                     continue
+                transport = choose_transport(target, slot=slot, requested=transport_pref)
                 probe_slot = {
                     "target": target,
                     "identity": slot.get("identity"),
                     "job_id": args.job_id,
                     "round": round_num,
                     "chat_url": slot.get("chat_url"),
+                    "tab_id": slot.get("tab_id"),
+                    "group": slot.get("group"),
                 }
 
-            with native_ui_lock() as lock_fd:
-                probe = native_collect(probe_slot, lock_fd)
+            if transport == "chrome-bg":
+                probe = chrome_bg_collect(probe_slot)
+            else:
+                with native_ui_lock() as lock_fd:
+                    probe = native_collect(probe_slot, lock_fd)
 
-            if probe.get("chat_url"):
+            if probe.get("chat_url") or probe.get("tab_id") is not None:
                 with planned_job(repo, args.job_id) as (_job, state_path, state):
                     slot = selected_target(state, target)
-                    if slot.get("chat_url") != probe["chat_url"]:
+                    changed = False
+                    if probe.get("chat_url") and slot.get("chat_url") != probe["chat_url"]:
                         slot["chat_url"] = probe["chat_url"]
+                        changed = True
+                    if probe.get("tab_id") is not None and slot.get("tab_id") != probe["tab_id"]:
+                        slot["tab_id"] = probe["tab_id"]
+                        changed = True
+                    if changed:
                         handoff.save_job(state_path, state)
 
             if probe["outcome"] == "collected":
@@ -843,6 +1101,8 @@ def collect(repo, args):
                     probe["format"],
                     probe["receipt"],
                     chat_url=probe.get("chat_url"),
+                    tab_id=probe.get("tab_id"),
+                    group=probe.get("group"),
                 )
                 results[target] = record_entry
             elif probe["outcome"] == "generating":
@@ -861,7 +1121,7 @@ def collect(repo, args):
 
         if not pending_poll or time.monotonic() >= deadline:
             break
-        sleep_for = min(2.5, max(0.2, deadline - time.monotonic()))
+        sleep_for = min(2.0, max(0.2, deadline - time.monotonic()))
         time.sleep(sleep_for)
 
     all_collected = bool(results) and all(item.get("status") == "collected" for item in results.values())
@@ -869,26 +1129,28 @@ def collect(repo, args):
 
 
 def import_reply(repo, args):
+    target = normalize_target(args.target)
     markdown = Path(args.reply_file).read_text(encoding="utf-8-sig")
     with planned_job(repo, args.job_id) as (_job, _path, state):
-        slot = selected_target(state, args.target)
+        slot = selected_target(state, target)
         round_num = args.round or target_active_round(slot)
         r_status = target_round_status(slot, round_num)
         if r_status not in ("sent", "pending"):
             raise handoff.HandoffError(f"Cannot import reply when Round {round_num} status is '{r_status}'")
     receipt = args.receipt.strip() if getattr(args, "receipt", None) else f"Imported Markdown reply from {Path(args.reply_file).name}"
-    entry, _ = store_collected_reply(repo, args.job_id, args.target, round_num, markdown, "imported-markdown", receipt)
-    return {"job_id": args.job_id, "target": args.target, "reply": entry, "all_collected": True}
+    entry, _ = store_collected_reply(repo, args.job_id, target, round_num, markdown, "imported-markdown", receipt)
+    return {"job_id": args.job_id, "target": target, "reply": entry, "all_collected": True}
 
 
 def followup(repo, args):
-    target = args.target
-    if target not in NATIVE_TARGETS:
-        raise handoff.HandoffError("Automated in-thread follow-up requires a Safari or Chrome Gemini/ChatGPT target.")
+    target = normalize_target(args.target)
+    if target not in SEND_TARGETS:
+        raise handoff.HandoffError("Automated in-thread follow-up requires a supported Chrome Group (1-8) or Safari/Chrome target.")
     question = args.question if args.brief is None else Path(args.brief).read_text(encoding="utf-8-sig")
     question = question.replace("\r\n", "\n").strip()
     if not question:
         raise handoff.HandoffError("Provide a nonempty follow-up question or brief")
+    transport_pref = getattr(args, "transport", "auto")
 
     with planned_job(repo, args.job_id) as (job, state_path, state):
         slot = selected_target(state, target)
@@ -921,17 +1183,24 @@ def followup(repo, args):
         rounds.append(round_entry)
         slot["rounds"] = rounds
         handoff.save_job(state_path, state)
+        transport = choose_transport(target, slot=slot, requested=transport_pref)
         dispatch_slot = {
             "target": target,
             "identity": slot.get("identity"),
             "job_id": args.job_id,
             "round": round_num,
             "chat_url": slot.get("chat_url"),
+            "tab_id": slot.get("tab_id"),
+            "group": slot.get("group"),
             "prompt": prompt,
         }
 
-    with native_ui_lock() as lock_fd:
-        outcome, receipt, chat_url = native_followup(dispatch_slot, lock_fd)
+    tab_id = None
+    if transport == "chrome-bg":
+        outcome, receipt, chat_url, tab_id = chrome_bg_followup(dispatch_slot)
+    else:
+        with native_ui_lock() as lock_fd:
+            outcome, receipt, chat_url = native_followup(dispatch_slot, lock_fd)
 
     with planned_job(repo, args.job_id) as (_job, state_path, state):
         slot = selected_target(state, target)
@@ -943,6 +1212,8 @@ def followup(repo, args):
             slot["latest_round"] = round_num
         if chat_url:
             slot["chat_url"] = chat_url
+        if tab_id is not None:
+            slot["tab_id"] = tab_id
         handoff.save_job(state_path, state)
 
     response = {
@@ -962,6 +1233,7 @@ def followup(repo, args):
                 target=[target],
                 round=round_num,
                 wait=getattr(args, "wait", 120),
+                transport=transport_pref,
             ),
         )
         response["collection"] = collected["targets"].get(target)
@@ -970,9 +1242,10 @@ def followup(repo, args):
 
 
 def reconcile(repo, args):
-    target = args.target
-    if target not in NATIVE_TARGETS:
-        raise handoff.HandoffError("Native reconcile supports Safari and Chrome Gemini/ChatGPT targets.")
+    target = normalize_target(args.target)
+    if target not in SEND_TARGETS:
+        raise handoff.HandoffError("Reconcile supports Chrome Group (1-8) and Safari/Chrome Gemini/ChatGPT targets.")
+    transport_pref = getattr(args, "transport", "auto")
     with planned_job(repo, args.job_id) as (_job, _state_path, state):
         slot = selected_target(state, target)
         rounds = list(slot.get("rounds") or [])
@@ -980,22 +1253,30 @@ def reconcile(repo, args):
             round_num = rounds[-1]["round"]
         else:
             round_num = 1
+        transport = choose_transport(target, slot=slot, requested=transport_pref)
         probe_slot = {
             "target": target,
             "identity": slot.get("identity"),
             "job_id": args.job_id,
             "round": round_num,
             "chat_url": slot.get("chat_url"),
+            "tab_id": slot.get("tab_id"),
+            "group": slot.get("group"),
         }
 
-    with native_ui_lock() as lock_fd:
-        result = native_reconcile(probe_slot, lock_fd)
+    if transport == "chrome-bg":
+        result = chrome_bg_reconcile(probe_slot)
+    else:
+        with native_ui_lock() as lock_fd:
+            result = native_reconcile(probe_slot, lock_fd)
 
     outcome = result.get("outcome")
     with planned_job(repo, args.job_id) as (job, state_path, state):
         slot = selected_target(state, target)
         if isinstance(result.get("chat_url"), str) and result["chat_url"].strip():
             slot["chat_url"] = result["chat_url"].strip()
+        if result.get("tab_id") is not None:
+            slot["tab_id"] = result["tab_id"]
         if outcome == "sent":
             receipt = result.get("receipt") or f"Reconciled visible turn for Round {round_num}."
             if round_num == 1 and slot.get("status") in ("claimed", "uncertain"):
@@ -1047,7 +1328,7 @@ def verify(repo, args):
     if not cmd:
         raise handoff.HandoffError("Provide a local verification command after '--', e.g. -- swift test")
     timeout_sec = max(1, int(getattr(args, "timeout", 180) or 180))
-    target = getattr(args, "target", None)
+    target = normalize_target(args.target) if getattr(args, "target", None) else None
 
     with planned_job(repo, args.job_id) as (job, _state_path, state):
         if target is not None:
@@ -1131,6 +1412,7 @@ def verify(repo, args):
                 brief=Path(entry["followup_brief_path"]),
                 collect=getattr(args, "collect", False),
                 wait=getattr(args, "wait", 120),
+                transport=getattr(args, "transport", "auto"),
             ),
         )
         entry = {**entry, "auto_followup": fu}
@@ -1146,9 +1428,9 @@ def default_targets(targets=None, clear=False):
         path.unlink(missing_ok=True)
         return []
     if targets is not None:
-        selected = list(dict.fromkeys(targets))
-        if not selected or any(item not in NATIVE_TARGETS for item in selected):
-            raise handoff.HandoffError("Select at least one supported external browser target.")
+        selected = list(dict.fromkeys(normalize_target(item) for item in targets))
+        if not selected or any(item not in SEND_TARGETS for item in selected):
+            raise handoff.HandoffError("Select at least one supported Chrome Group (1-8) or external browser target.")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         handoff.save_job(path, {"current_account_targets": selected})
         return selected
@@ -1156,18 +1438,19 @@ def default_targets(targets=None, clear=False):
         return []
     data = json.loads(path.read_text(encoding="utf-8"))
     selected = data.get("current_account_targets") if isinstance(data, dict) else None
-    if not isinstance(selected, list) or any(item not in NATIVE_TARGETS for item in selected):
+    if not isinstance(selected, list) or any(normalize_target(item) not in SEND_TARGETS for item in selected):
         raise handoff.HandoffError("Invalid browser defaults. Set the destinations again.")
-    return list(dict.fromkeys(selected))
+    return list(dict.fromkeys(normalize_target(item) for item in selected))
 
 
 def send(repo, args):
     _, subtasks = parse_subtasks(repo, args)
-    if any(t not in NATIVE_TARGETS for t in subtasks):
-        unsupported = [t for t in subtasks if t not in NATIVE_TARGETS]
-        raise handoff.HandoffError("External send only supports Safari/Chrome Gemini or ChatGPT; unsupported: " + ", ".join(unsupported))
+    if any(t not in SEND_TARGETS for t in subtasks):
+        unsupported = [t for t in subtasks if t not in SEND_TARGETS]
+        raise handoff.HandoffError("Send supports Chrome Group (1-8) and Safari/Chrome Gemini/ChatGPT targets; unsupported: " + ", ".join(unsupported))
 
-    effective_targets = list(dict.fromkeys([*(args.target or []), *subtasks.keys()]))
+    explicit = [normalize_target(t) for t in (args.target or [])]
+    effective_targets = list(dict.fromkeys([*explicit, *subtasks.keys()]))
     if not effective_targets:
         if args.job_id:
             raise handoff.HandoffError("Name the target(s) to resume for this job.")
@@ -1185,13 +1468,18 @@ def send(repo, args):
     requested = planned["requested_targets"]
     if not args.current_accounts and any(planned["targets"][target]["identity"] is None for target in requested):
         raise handoff.HandoffError("This plan uses current signed-in accounts. Specify --current-accounts to send.")
+
+    transport_pref = getattr(args, "transport", "auto")
+    collapse_group = not getattr(args, "expand_groups", False)
     outcomes = {}
     for target in requested:
         job_target = argparse.Namespace(job_id=job_id, target=target)
-        with native_ui_lock() as lock_fd:
+        transport = choose_transport(target, slot=planned["targets"].get(target), requested=transport_pref)
+        if transport == "chrome-bg":
             slot = claim(repo, job_target)
             if slot["claimed"]:
-                outcome, receipt = native_send(slot, lock_fd)
+                slot["collapse_group"] = collapse_group
+                outcome, receipt = chrome_bg_send(slot)
                 record(
                     repo,
                     argparse.Namespace(
@@ -1201,11 +1489,34 @@ def send(repo, args):
                         outcome=outcome,
                         receipt=receipt,
                         chat_url=slot.get("_captured_chat_url"),
+                        tab_id=slot.get("_captured_tab_id"),
+                        group=slot.get("_captured_group"),
+                        transport="chrome-bg",
                     ),
                 )
             else:
                 outcome = slot["status"]
                 receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
+        else:
+            with native_ui_lock() as lock_fd:
+                slot = claim(repo, job_target)
+                if slot["claimed"]:
+                    outcome, receipt = native_send(slot, lock_fd)
+                    record(
+                        repo,
+                        argparse.Namespace(
+                            job_id=job_id,
+                            target=target,
+                            claim_id=slot["claim_id"],
+                            outcome=outcome,
+                            receipt=receipt,
+                            chat_url=slot.get("_captured_chat_url"),
+                            transport="native-ax",
+                        ),
+                    )
+                else:
+                    outcome = slot["status"]
+                    receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
         outcomes[target] = {"status": outcome, "receipt": receipt, "attempt": slot["attempt"]}
 
     result = {"job_id": job_id, "targets": outcomes, "all_sent": all(item["status"] == "sent" for item in outcomes.values())}
@@ -1219,6 +1530,7 @@ def send(repo, args):
                     target=sent_targets,
                     round=1,
                     wait=getattr(args, "wait", 120),
+                    transport=transport_pref,
                 ),
             )
             result["collected"] = collected["targets"]
@@ -1229,14 +1541,82 @@ def send(repo, args):
     return result
 
 
+def parse_group_list(spec):
+    if not spec:
+        return list(GROUP_NUMBERS)
+    out = []
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_s, end_s = part.split("-", 1)
+            if not (start_s.isdigit() and end_s.isdigit()):
+                raise handoff.HandoffError(f"Invalid group range: {part}")
+            lo, hi = int(start_s), int(end_s)
+            if lo < 1 or hi > 8 or lo > hi:
+                raise handoff.HandoffError("Tab Groups must be between 1 and 8.")
+            out.extend(str(n) for n in range(lo, hi + 1))
+        else:
+            if part not in GROUP_NUMBERS:
+                raise handoff.HandoffError(f"Tab Group must be 1 through 8, got: {part}")
+            out.append(part)
+    if not out:
+        raise handoff.HandoffError("Provide at least one group number (1-8).")
+    return list(dict.fromkeys(out))
+
+
+def handle_chrome_groups(args):
+    if args.init is not None:
+        groups = parse_group_list(args.init)
+        return chrome_bridge.request({
+            "action": "groups",
+            "op": "init",
+            "groups": groups,
+            "service": args.service,
+            "collapse": not args.expand,
+        }, timeout=60.0)
+    if args.focus is not None:
+        g = parse_group_list(args.focus)[0]
+        return chrome_bridge.request({"action": "groups", "op": "focus", "group": g}, group=g, timeout=15.0)
+    if args.collapse_all:
+        return chrome_bridge.request({"action": "groups", "op": "collapse", "all": True}, timeout=15.0)
+    if args.collapse is not None:
+        groups = parse_group_list(args.collapse)
+        return chrome_bridge.request({"action": "groups", "op": "collapse", "groups": groups}, timeout=15.0)
+    if args.close is not None:
+        g = parse_group_list(args.close)[0]
+        return chrome_bridge.request({"action": "groups", "op": "close", "group": g}, group=g, timeout=15.0)
+    return chrome_bridge.request({"action": "groups", "op": "list"}, timeout=15.0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    check = commands.add_parser("doctor", help="Check native browser permissions without opening a page or sending a question")
+
+    check = commands.add_parser("doctor", help="Check Chrome background extension bridge and macOS Accessibility readiness")
     check.add_argument("--request-permission", action="store_true", help="Ask macOS to show its Accessibility consent prompt")
+
+    csetup = commands.add_parser("chrome-setup", help="Install the Chrome Native Messaging host manifest for background Tab Groups 1-8")
+    csetup.add_argument("--extension-id", action="append", help="Optional extra Chrome extension ID to authorize")
+
+    commands.add_parser("chrome-status", help="Inspect live Chrome background extension connection and Tab Groups 1-8")
+
+    cgroups = commands.add_parser("chrome-groups", help="Create, list, focus, collapse, or close numbered Chrome Tab Groups 1-8")
+    cg_op = cgroups.add_mutually_exclusive_group()
+    cg_op.add_argument("--list", action="store_true", help="List Tab Groups 1-8 (default)")
+    cg_op.add_argument("--init", metavar="GROUPS", help="Pre-create numbered groups in background, e.g. 1-4 or 1,2,3,4,5,6,7,8")
+    cg_op.add_argument("--focus", metavar="GROUP", help="Expand and jump to a numbered group (1-8)")
+    cg_op.add_argument("--collapse", metavar="GROUPS", help="Collapse specific numbered groups, e.g. 1-4")
+    cg_op.add_argument("--collapse-all", action="store_true", help="Collapse all numbered groups 1-8 into compact pills")
+    cg_op.add_argument("--close", metavar="GROUP", help="Close all tabs inside a numbered group (1-8)")
+    cgroups.add_argument("--service", choices=tuple(ORIGINS), default="gemini", help="Initial site URL for --init (default: gemini)")
+    cgroups.add_argument("--expand", action="store_true", help="Keep newly initialized groups expanded instead of collapsed")
+
     defaults = commands.add_parser("defaults", help="Show or change default destinations for questions on this Mac")
     change = defaults.add_mutually_exclusive_group()
-    change.add_argument("--target", choices=NATIVE_TARGETS, action="append", help="Save the full set of default destinations")
+    change.add_argument("--target", type=parse_target_choice(SEND_TARGETS), action="append",
+                        help="Save the full set of default destinations (supports chrome/1/gemini .. chrome/8/grok)")
     change.add_argument("--clear", action="store_true", help="Clear saved browser defaults")
 
     descriptions = (
@@ -1247,11 +1627,11 @@ def main():
         ("claim", claim, "Reserve the next dispatch attempt for a planned target"),
         ("record", record, "Record or reconcile the observed dispatch outcome"),
         ("copy", copy, "Copy a planned brief to the macOS clipboard"),
-        ("send", send, "Send a question or subtasks through external Chrome or Safari"),
+        ("send", send, "Send a question or subtasks (prefers background Chrome Tab Groups 1-8 when connected)"),
         ("collect", collect, "Collect completed Markdown replies and extract candidate patches"),
         ("import-reply", import_reply, "Import a Markdown reply for a target and extract candidate patches"),
         ("followup", followup, "Send a follow-up question in the same browser conversation"),
-        ("reconcile", reconcile, "Check open tabs or recorded chat URL to reconcile an uncertain send"),
+        ("reconcile", reconcile, "Check tabs or recorded chat URL to reconcile an uncertain send"),
         ("verify", verify, "Run a local build/test command and generate a targeted follow-up brief on failure"),
     )
     for name, handler, description in descriptions:
@@ -1262,24 +1642,28 @@ def main():
         if name in ("plan", "status", "claim", "record", "copy", "collect", "import-reply", "followup", "reconcile", "verify"):
             command.add_argument("--job-id", required=True)
 
+        if name in ("send", "collect", "followup", "reconcile", "verify"):
+            command.add_argument("--transport", choices=("auto", "chrome-bg", "native-ax"), default="auto",
+                                 help="Transport mode: auto (prefers Chrome background extension), chrome-bg, or native-ax")
+
         if name in ("start", "plan", "send"):
-            choices = NATIVE_TARGETS if name == "send" else TARGETS
-            command.add_argument("--target", choices=choices, action="append")
+            allowed = SEND_TARGETS if name == "send" else TARGETS
+            command.add_argument("--target", type=parse_target_choice(allowed), action="append")
             command.add_argument("--subtask", action="append", metavar="TARGET=QUESTION",
-                                 help="Assign a dedicated subtask question to a specific target")
+                                 help="Assign a dedicated subtask question to a specific target (e.g. chrome/1/gemini=...)")
             command.add_argument("--tasks-file", type=Path,
                                  help="JSON file describing overall question and per-target subtasks")
             if name in ("plan", "send"):
                 command.add_argument("--current-accounts", action="store_true",
                                      help="Use the signed-in accounts visible in the selected browsers for new targets")
         elif name == "collect":
-            command.add_argument("--target", choices=NATIVE_TARGETS, action="append",
-                                 help="Specific native target(s) to collect; defaults to all sent targets")
+            command.add_argument("--target", type=parse_target_choice(SEND_TARGETS), action="append",
+                                 help="Specific target(s) to collect; defaults to all sent targets")
             command.add_argument("--round", type=int, help="Specific round to collect; defaults to each target's latest round")
             command.add_argument("--wait", type=float, default=0,
                                  help="Maximum seconds to poll while replies are still generating")
         elif name == "verify":
-            command.add_argument("--target", choices=TARGETS,
+            command.add_argument("--target", type=parse_target_choice(TARGETS),
                                  help="Associate verification with a specific target conversation")
             command.add_argument("--timeout", type=int, default=180, help="Command timeout in seconds")
             command.add_argument("--auto-followup", action="store_true",
@@ -1291,8 +1675,8 @@ def main():
             command.add_argument("cmd", nargs=argparse.REMAINDER,
                                  help="Verification command and arguments after '--'")
         elif name != "status":
-            choices = NATIVE_TARGETS if name in ("followup", "reconcile") else TARGETS
-            command.add_argument("--target", choices=choices, required=True)
+            allowed = SEND_TARGETS if name in ("followup", "reconcile") else TARGETS
+            command.add_argument("--target", type=parse_target_choice(allowed), required=True)
 
         if name in ("start", "send"):
             brief = command.add_mutually_exclusive_group(required=False)
@@ -1304,6 +1688,8 @@ def main():
                                      help="Wait for and collect replies after all targets are sent")
                 command.add_argument("--wait", type=float, default=120,
                                      help="Maximum seconds to wait when --collect is enabled")
+                command.add_argument("--expand-groups", action="store_true",
+                                     help="Leave numbered Chrome Tab Groups expanded instead of collapsing them")
 
         if name == "followup":
             brief = command.add_mutually_exclusive_group(required=True)
@@ -1321,7 +1707,7 @@ def main():
 
         if name == "reconcile":
             command.add_argument("--mark-not-sent", action="store_true",
-                                 help="Mark the round as not-sent if confirmed absent from open tabs/URL")
+                                 help="Mark the round as not-sent if confirmed absent from tabs/URL")
 
         if name == "bind":
             command.add_argument("--identity", required=True, help="Visible account label, without credentials")
@@ -1335,6 +1721,16 @@ def main():
     try:
         if args.command == "defaults":
             print(json.dumps({"targets": default_targets(args.target, args.clear)}))
+            return 0
+        if args.command == "chrome-setup":
+            print(json.dumps(chrome_bridge.install_native_host(extension_ids=args.extension_id), ensure_ascii=False))
+            return 0
+        if args.command == "chrome-status":
+            res = chrome_bridge.bridge_status()
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res["connected"] else 1
+        if args.command == "chrome-groups":
+            print(json.dumps(handle_chrome_groups(args), ensure_ascii=False))
             return 0
         if args.command == "doctor":
             result = doctor(args.request_permission)

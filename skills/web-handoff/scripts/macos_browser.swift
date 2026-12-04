@@ -139,14 +139,48 @@ func restorePasteboard(_ pb: NSPasteboard, _ snapshot: [SavedPasteboardItem]) {
     }
 }
 
-func copyViaTurnButton(_ button: AXUIElement) -> String? {
+func elementCenter(_ element: AXUIElement) -> CGPoint? {
+    guard let posVal = attribute(element, kAXPositionAttribute),
+          let sizeVal = attribute(element, kAXSizeAttribute),
+          CFGetTypeID(posVal) == AXValueGetTypeID(),
+          CFGetTypeID(sizeVal) == AXValueGetTypeID() else { return nil }
+    var pos = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(posVal as! AXValue, .cgPoint, &pos),
+          AXValueGetValue(sizeVal as! AXValue, .cgSize, &size),
+          size.width > 1, size.height > 1 else { return nil }
+    return CGPoint(x: pos.x + size.width / 2.0, y: pos.y + size.height / 2.0)
+}
+
+func clickElement(_ element: AXUIElement) -> Bool {
+    guard let pt = elementCenter(element),
+          let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) else {
+        return false
+    }
+    down.post(tap: .cghidEventTap)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    up.post(tap: .cghidEventTap)
+    return true
+}
+
+func headingText(_ element: AXUIElement) -> String {
+    var parts = labels(element)
+    for c in children(element) where string(c, "AXRole") == "AXStaticText" {
+        let t = normalized(string(c, "AXValue"))
+        if !t.isEmpty { parts.append(t) }
+    }
+    return normalized(parts.joined(separator: " "))
+}
+
+func copyViaTurnButton(_ button: AXUIElement, allowClick: Bool = true) -> String? {
     let pb = NSPasteboard.general
     let saved = snapshotPasteboard(pb)
     defer { restorePasteboard(pb, saved) }
     let before = pb.changeCount
-    guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return nil }
-    let end = Date().addingTimeInterval(1.5)
-    while Date() < end {
+    _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
+    let firstEnd = Date().addingTimeInterval(0.9)
+    while Date() < firstEnd {
         if pb.changeCount != before {
             if let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 return text
@@ -154,6 +188,18 @@ func copyViaTurnButton(_ button: AXUIElement) -> String? {
             return nil
         }
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    if allowClick && clickElement(button) {
+        let secondEnd = Date().addingTimeInterval(0.9)
+        while Date() < secondEnd {
+            if pb.changeCount != before {
+                if let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    return text
+                }
+                return nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
     }
     return nil
 }
@@ -192,18 +238,33 @@ final class Browser {
         _ = AXUIElementSetMessagingTimeout(ax, 2)
     }
 
+    func currentWindowElement() -> AXUIElement? {
+        if let fw = elementAttribute(ax, "AXFocusedWindow") { return fw }
+        if let mw = elementAttribute(ax, "AXMainWindow") { return mw }
+        if let wins = attribute(ax, "AXWindows") as? [AXUIElement], let first = wins.first { return first }
+        return nil
+    }
+
     func activateAndFocusWindow() throws -> AXUIElement {
+        _ = AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         _ = app.activate(options: [])
-        guard try waitFor(4, { self.app.isActive ? true : nil }) != nil else {
-            throw Failure("macOS could not bring the browser to the foreground.")
+        guard let w = try waitFor(4, { () -> AXUIElement? in
+            if !self.app.isActive {
+                _ = AXUIElementSetAttributeValue(self.ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                _ = self.app.activate(options: [])
+            }
+            guard self.app.isActive, let win = self.currentWindowElement() else { return nil }
+            _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            return win
+        }) else {
+            throw Failure("Browser has no focused window. Return to the selected profile and try again.")
         }
-        let w = try window()
         expectedWindow = w
         return w
     }
 
     func window() throws -> AXUIElement {
-        guard app.isActive, let window = elementAttribute(ax, "AXFocusedWindow") else {
+        guard app.isActive, let window = currentWindowElement() else {
             throw Failure("Browser has no focused window. Return to the selected profile and try again.")
         }
         if let expected = expectedWindow, !CFEqual(expected, window) {
@@ -243,16 +304,45 @@ final class Browser {
         try key(app, 17, modifiers: .maskCommand) // New tab
         guard let address = try waitFor(4, { () throws -> AXUIElement? in
             let currentWindow = try self.window()
-            guard let focused = elementAttribute(self.ax, "AXFocusedUIElement"),
-                  string(focused, "AXRole") == "AXTextField",
-                  string(focused, "AXIdentifier") == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
-                    hasLabel(focused, ["address and search bar", "地址和搜索栏", "url", "智能搜索栏", "smart search field"]) else { return nil }
+            let candidate: AXUIElement?
+            if let focused = elementAttribute(self.ax, "AXFocusedUIElement"),
+               string(focused, "AXRole") == "AXTextField",
+               string(focused, "AXIdentifier") == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
+                 hasLabel(focused, ["address and search bar", "地址和搜索栏", "url", "智能搜索栏", "smart search field"]) {
+                candidate = focused
+            } else {
+                candidate = descendants(currentWindow, stopAtWebArea: true).first {
+                    string($0, "AXRole") == "AXTextField" &&
+                    (string($0, "AXIdentifier") == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
+                     hasLabel($0, ["address and search bar", "地址和搜索栏", "url", "智能搜索栏", "smart search field"]))
+                }
+            }
+            guard let field = candidate else { return nil }
             if let old = before, let current = self.webArea(currentWindow), CFEqual(old, current) { return nil }
-            return focused
+            return field
         }) else { throw Failure("Could not verify a fresh tab and its native address field.") }
-        guard setString(address, "AXValue", destination),
-              string(address, "AXValue") == destination,
-              let focused = elementAttribute(ax, "AXFocusedUIElement"), CFEqual(focused, address) else {
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        var addressVerified = false
+        for _ in 0..<2 {
+            _ = AXUIElementSetAttributeValue(address, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            if setString(address, "AXValue", destination) {
+                let matched = try waitFor(0.7, { () -> Bool? in
+                    let val = string(address, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard val == destination || ("https://" + val) == destination else { return nil }
+                    if let focused = elementAttribute(self.ax, "AXFocusedUIElement"), CFEqual(focused, address) {
+                        return true
+                    }
+                    return nil
+                })
+                if matched == true {
+                    addressVerified = true
+                    break
+                }
+            }
+        }
+        guard addressVerified else {
             throw Failure("Could not verify the fixed navigation address.")
         }
         try key(app, 36)
@@ -287,18 +377,24 @@ final class Browser {
             return (current, id)
         }
 
-        let tabs = tabButtons(w)
-        for tab in tabs {
+        let allTabs = tabButtons(w).reversed()
+        let serviceHint = service == "gemini" ? "gemini" : "chatgpt"
+        let prioritized = allTabs.filter { tab in
+            let t = labels(tab).joined(separator: " ").lowercased()
+            return t.contains(serviceHint) || t.contains("job id:") || t.contains(job.lowercased()) || t.contains("临时聊天")
+        }
+        let orderedTabs = prioritized + allTabs.filter { tab in
+            !prioritized.contains(where: { CFEqual($0, tab) })
+        }
+        for tab in orderedTabs {
             guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else { continue }
-            if let matchedArea = try waitFor(1.2, { () throws -> AXUIElement? in
-                guard let candidate = try self.page(fresh: false),
-                      self.ownTurn(candidate, job: job, target: target, round: 1) else { return nil }
-                return candidate
-            }) {
-                guard let id = try waitFor(6, { try? self.account(descendants(matchedArea), expected: expected) }) else {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            guard let candidate = try page(fresh: false) else { continue }
+            if ownTurn(candidate, job: job, target: target, round: 1) {
+                guard let id = try waitFor(6, { try? self.account(descendants(candidate), expected: expected) }) else {
                     throw Failure("The signed-in account in the matched tab differs from its saved binding.")
                 }
-                return (matchedArea, id)
+                return (candidate, id)
             }
         }
 
@@ -494,7 +590,7 @@ final class Browser {
             let role = string(e, "AXRole")
             if ["AXTextArea", "AXTextField", "AXWebArea"].contains(role) || depth > 55 { return }
             if role == "AXHeading" {
-                let headingLabel = normalized(labels(e).joined(separator: " "))
+                let headingLabel = headingText(e)
                 if isUserHeading(headingLabel) {
                     flush()
                     currentRole = "user"
@@ -507,11 +603,14 @@ final class Browser {
                     return
                 }
                 if currentRole == "assistant" {
+                    let lower = headingLabel.lowercased()
+                    if ["最新一条回复", "latest response", "conversation with gemini"].contains(lower) {
+                        return
+                    }
                     let level = max(1, min(6, intAttribute(e, "AXValue") ?? 3))
-                    let text = headingLabel.isEmpty ? normalized(children(e).map { string($0, "AXValue") }.joined(separator: " ")) : headingLabel
-                    if !text.isEmpty {
-                        mdLines.append(String(repeating: "#", count: level) + " " + text)
-                        rawTokens.append(text)
+                    if !headingLabel.isEmpty {
+                        mdLines.append(String(repeating: "#", count: level) + " " + headingLabel)
+                        rawTokens.append(headingLabel)
                     }
                     return
                 }
@@ -558,7 +657,7 @@ final class Browser {
             if role == "AXHeading" {
                 if matched() { return true }
                 texts = []
-                let name = normalized(labels(e).joined(separator: " "))
+                let name = headingText(e)
                 inTurn = isUserHeading(name)
                 if inTurn { texts.append(name) }
             }
@@ -583,6 +682,45 @@ final class Browser {
             return (true, segments[idx + 1])
         }
         return (true, nil)
+    }
+
+    func submitVerifiedDraft(area: AXUIElement, field: AXUIElement, button: AXUIElement, job: String, target: String, round: Int) throws {
+        let pressed = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+        func submissionObserved() throws -> Bool? {
+            guard let live = try self.page(fresh: false) else { return nil }
+            if self.ownTurn(live, job: job, target: target, round: round) { return true }
+            if self.isGenerating(live) { return true }
+            if let liveField = self.composer(descendants(live)), self.blank(liveField) { return true }
+            return nil
+        }
+        if try waitFor(1.8, submissionObserved) != nil {
+            return
+        }
+        // Only if the draft is STILL unsubmitted in the composer and Send is still enabled,
+        // AXPress was a React/DOM no-op; click the verified Send button center, then Return as last resort.
+        if let live = try page(fresh: false),
+           let liveField = composer(descendants(live)),
+           !blank(liveField),
+           let liveButton = sendControl(live),
+           app.isActive {
+            _ = clickElement(liveButton)
+            if try waitFor(1.8, submissionObserved) != nil {
+                return
+            }
+        }
+        if let live = try page(fresh: false),
+           let liveField = composer(descendants(live)),
+           !blank(liveField),
+           sendControl(live) != nil,
+           app.isActive {
+            _ = AXUIElementSetAttributeValue(liveField, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            try key(app, 36)
+            return
+        }
+        if !pressed {
+            throw Failure("The browser did not confirm processing the Send button. Check the conversation before any retry.")
+        }
     }
 
     func bestConversationURL(fallback: String?) -> String? {
@@ -780,9 +918,7 @@ do {
             throw Failure("The verified follow-up draft changed before submission.")
         }
         submitted = true
-        guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
-            throw Failure("The browser did not confirm processing the Send button. Check the conversation before any retry.")
-        }
+        try b.submitVerifiedDraft(area: area, field: field, button: button, job: job, target: target, round: round)
         guard try waitFor(15, { () throws -> Bool? in
             guard let live = try b.page(fresh: false), b.ownTurn(live, job: job, target: target, round: round) else { return nil }
             return true
@@ -810,9 +946,7 @@ do {
         throw Failure("The verified draft changed before submission.")
     }
     submitted = true
-    guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
-        throw Failure("The browser did not confirm processing the Send button. Check the conversation before any retry.")
-    }
+    try b.submitVerifiedDraft(area: area, field: field, button: button, job: job, target: target, round: 1)
     guard try waitFor(15, { () throws -> Bool? in
         guard let live = try b.page(fresh: false), b.ownTurn(live, job: job, target: target, round: 1) else { return nil }
         return true

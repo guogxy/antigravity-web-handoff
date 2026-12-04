@@ -1,0 +1,354 @@
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO_ROOT / "skills" / "web-handoff" / "scripts"
+EXT_DIR = REPO_ROOT / "skills" / "web-handoff" / "chrome-extension"
+sys.path.insert(0, str(SCRIPTS))
+import browser_handoff
+import chrome_bridge
+import chrome_native_host
+
+
+def write_native_frame(fd, obj):
+    encoded = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    os.write(fd, struct.pack("<I", len(encoded)) + encoded)
+
+
+def read_native_frame(fd):
+    header = b""
+    while len(header) < 4:
+        chunk = os.read(fd, 4 - len(header))
+        if not chunk:
+            return None
+        header += chunk
+    length = struct.unpack("<I", header)[0]
+    body = b""
+    while len(body) < length:
+        chunk = os.read(fd, length - len(body))
+        if not chunk:
+            return None
+        body += chunk
+    return json.loads(body.decode("utf-8"))
+
+
+class ChromeBackgroundBridgeTests(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = Path(td.name)
+        self.repo = self.root / "project"
+        self.repo.mkdir()
+        self.env = dict(
+            os.environ,
+            XDG_CONFIG_HOME=str(self.root / "xdg"),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        subprocess.check_call(["git", "-C", str(self.repo), "init", "--quiet"], env=self.env)
+        subprocess.check_call(["git", "-C", str(self.repo), "config", "user.name", "Test"], env=self.env)
+        subprocess.check_call(["git", "-C", str(self.repo), "config", "user.email", "t@example.invalid"], env=self.env)
+        (self.repo / "cache.swift").write_text("let count = 2\n", encoding="utf-8")
+        subprocess.check_call(["git", "-C", str(self.repo), "add", "cache.swift"], env=self.env)
+        subprocess.check_call(["git", "-C", str(self.repo), "commit", "--quiet", "-m", "init"], env=self.env)
+
+    def cli(self, *args, check_code=0):
+        res = subprocess.run(
+            [sys.executable, str(SCRIPTS / "browser_handoff.py"), *args],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=25,
+        )
+        self.assertEqual(res.returncode, check_code, (res.stdout, res.stderr))
+        return json.loads(res.stdout) if res.stdout.strip() else None
+
+    def test_manifest_key_matches_deterministic_extension_id(self):
+        manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        der = base64.b64decode(manifest["key"])
+        digest = hashlib.sha256(der).hexdigest()[:32]
+        computed_id = "".join(chr(ord("a") + int(c, 16)) for c in digest)
+        self.assertEqual(computed_id, chrome_bridge.EXTENSION_ID)
+        for perm in ("tabs", "tabGroups", "scripting", "nativeMessaging"):
+            self.assertIn(perm, manifest["permissions"])
+
+    def test_install_native_host_writes_authorized_manifest(self):
+        manifest_dir = self.root / "NativeMessagingHosts"
+        info = chrome_bridge.install_native_host(manifest_dirs=[manifest_dir])
+        manifest_path = manifest_dir / f"{chrome_bridge.HOST_NAME}.json"
+        self.assertTrue(manifest_path.is_file())
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["name"], chrome_bridge.HOST_NAME)
+        self.assertEqual(data["type"], "stdio")
+        self.assertEqual(data["allowed_origins"], [f"chrome-extension://{chrome_bridge.EXTENSION_ID}/"])
+        self.assertTrue(os.access(data["path"], os.X_OK))
+        self.assertEqual(info["extension_id"], chrome_bridge.EXTENSION_ID)
+
+    def test_shorthand_group_targets_and_defaults_normalization(self):
+        self.assertEqual(browser_handoff.normalize_target("1/gemini"), "chrome/1/gemini")
+        self.assertEqual(browser_handoff.normalize_target("group8/chatgpt"), "chrome/8/chatgpt")
+        self.assertEqual(browser_handoff.normalize_target("g3/grok"), "chrome/3/grok")
+        saved = self.cli("defaults", "--target", "1/gemini", "--target", "2/chatgpt", "--target", "7/grok")
+        self.assertEqual(saved["targets"], ["chrome/1/gemini", "chrome/2/chatgpt", "chrome/7/grok"])
+
+    def test_end_to_end_native_messaging_host_and_1_to_8_tab_groups(self):
+        # Set up OS pipes simulating Chrome <-> NativeMessagingHost stdio framing.
+        ext_to_host_r, ext_to_host_w = os.pipe()
+        host_to_ext_r, host_to_ext_w = os.pipe()
+        sock_path = self.root / "xdg" / "web-handoff" / "bridges" / "host-99999.sock"
+
+        host = chrome_native_host.NativeMessagingHost(
+            stdin_buf=os.fdopen(ext_to_host_r, "rb", buffering=0),
+            stdout_buf=os.fdopen(host_to_ext_w, "wb", buffering=0),
+            sock_path=sock_path,
+        )
+        host_thread = threading.Thread(target=host.run, daemon=True)
+        host_thread.start()
+
+        groups_state = {
+            str(i): {"group": str(i), "color": "blue", "exists": False, "collapsed": False, "tab_count": 0, "tabs": []}
+            for i in range(1, 9)
+        }
+        collect_calls = {}
+
+        def fake_chrome_extension():
+            write_native_frame(ext_to_host_w, {"event": "hello", "extension_id": chrome_bridge.EXTENSION_ID, "version": "1.3.0"})
+            while True:
+                msg = read_native_frame(host_to_ext_r)
+                if msg is None:
+                    break
+                req_id = msg.get("request_id")
+                action = msg.get("action")
+                if action in ("ping", "status"):
+                    payload = {"connected": True, "extension_id": chrome_bridge.EXTENSION_ID, "extension_version": "1.3.0", "window_count": 1, "groups": groups_state}
+                elif action == "groups":
+                    op = msg.get("op")
+                    if op == "init":
+                        for g in msg.get("groups", []):
+                            groups_state[g].update(exists=True, collapsed=bool(msg.get("collapse", True)), tab_count=1)
+                    elif op == "focus":
+                        groups_state[msg["group"]]["collapsed"] = False
+                    elif op == "collapse":
+                        for g in (list(groups_state) if msg.get("all") else msg.get("groups", [])):
+                            if groups_state[g]["exists"]:
+                                groups_state[g]["collapsed"] = True
+                    elif op == "close":
+                        groups_state[msg["group"]].update(exists=False, tab_count=0, tabs=[])
+                    payload = {"connected": True, "groups": groups_state}
+                elif action == "send":
+                    g = msg["group"]
+                    tab_id = 100 + int(g)
+                    groups_state[g].update(exists=True, collapsed=bool(msg.get("collapse_group", True)), tab_count=1)
+                    payload = {
+                        "target": msg["target"],
+                        "group": g,
+                        "tab_id": tab_id,
+                        "chat_url": f"https://chatgpt.com/c/group-{g}" if msg["service"] == "chatgpt" else f"https://gemini.google.com/app/group-{g}",
+                        "round": 1,
+                        "outcome": "sent",
+                        "identity": "user@example.invalid",
+                        "receipt": f"Background Group {g} verified outgoing turn.",
+                    }
+                elif action == "collect":
+                    key = (msg["target"], msg.get("round", 1))
+                    collect_calls[key] = collect_calls.get(key, 0) + 1
+                    if collect_calls[key] == 1 and msg["group"] == "1":
+                        payload = {"target": msg["target"], "group": msg["group"], "outcome": "generating", "detail": "Still streaming"}
+                    else:
+                        md = (
+                            "修复补丁：\n\n```diff\n--- a/cache.swift\n+++ b/cache.swift\n@@ -1 +1 @@\n-let count = 2\n+let count = 1\n```\n"
+                            if msg["service"] == "chatgpt"
+                            else "竞态说明：await 前后需去重 in-flight Task。\n"
+                        )
+                        payload = {
+                            "target": msg["target"],
+                            "group": msg["group"],
+                            "tab_id": msg.get("tab_id"),
+                            "chat_url": msg.get("chat_url"),
+                            "round": msg.get("round", 1),
+                            "outcome": "collected",
+                            "identity": "user@example.invalid",
+                            "reply_markdown": md,
+                            "reply_format": "dom-markdown",
+                            "receipt": f"Collected Group {msg['group']} Round {msg.get('round', 1)}.",
+                        }
+                elif action == "followup":
+                    payload = {
+                        "target": msg["target"],
+                        "group": msg["group"],
+                        "tab_id": msg.get("tab_id"),
+                        "chat_url": msg.get("chat_url"),
+                        "round": msg["round"],
+                        "outcome": "sent",
+                        "identity": "user@example.invalid",
+                        "receipt": f"Follow-up Round {msg['round']} verified in background Group {msg['group']}.",
+                    }
+                else:
+                    payload = {"outcome": "error", "detail": "unknown"}
+                write_native_frame(ext_to_host_w, {"request_id": req_id, "ok": True, "payload": payload})
+
+        ext_thread = threading.Thread(target=fake_chrome_extension, daemon=True)
+        ext_thread.start()
+
+        try:
+            # Wait for Unix socket to come up
+            for _ in range(40):
+                if sock_path.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(sock_path.exists())
+
+            st = self.cli("chrome-status")
+            self.assertTrue(st["connected"])
+            self.assertEqual(set(st["groups"].keys()), set(str(i) for i in range(1, 9)))
+
+            init_res = self.cli("chrome-groups", "--init", "1-4")
+            self.assertTrue(init_res["groups"]["1"]["exists"])
+            self.assertTrue(init_res["groups"]["4"]["collapsed"])
+            self.assertFalse(init_res["groups"]["5"]["exists"])
+
+            focused = self.cli("chrome-groups", "--focus", "2")
+            self.assertFalse(focused["groups"]["2"]["collapsed"])
+            collapsed = self.cli("chrome-groups", "--collapse-all")
+            self.assertTrue(collapsed["groups"]["2"]["collapsed"])
+
+            dispatched = self.cli(
+                "send",
+                "--repo", str(self.repo),
+                "--subtask", "1/gemini=检查并发竞态",
+                "--subtask", "2/chatgpt=输出 cache.swift 修复 diff",
+                "--current-accounts",
+                "--collect",
+                "--wait", "6",
+            )
+            self.assertTrue(dispatched["all_sent"])
+            self.assertTrue(dispatched["all_collected"])
+            job_id = dispatched["job_id"]
+            cands = dispatched["collected"]["chrome/2/chatgpt"]["candidates"]
+            self.assertEqual(len(cands), 1)
+            self.assertTrue(cands[0]["git_apply_check"]["applicable"])
+
+            job_state = self.cli("status", "--repo", str(self.repo), "--job-id", job_id)
+            self.assertEqual(job_state["targets"]["chrome/1/gemini"]["transport"], "chrome-bg")
+            self.assertEqual(job_state["targets"]["chrome/2/chatgpt"]["tab_id"], 102)
+            self.assertEqual(job_state["targets"]["chrome/2/chatgpt"]["group"], "2")
+
+            fu = self.cli(
+                "followup",
+                "--repo", str(self.repo),
+                "--job-id", job_id,
+                "--target", "2/chatgpt",
+                "--question", "请补充失败清理说明",
+                "--collect",
+                "--wait", "5",
+            )
+            self.assertTrue(fu["all_sent"])
+            self.assertTrue(fu["all_collected"])
+            self.assertEqual(fu["round"], 2)
+        finally:
+            try:
+                os.close(ext_to_host_w)
+            except OSError:
+                pass
+            host.shutdown()
+            try:
+                os.close(host_to_ext_r)
+            except OSError:
+                pass
+            host_thread.join(timeout=3)
+            ext_thread.join(timeout=3)
+            for stream in (host.stdin_buf, host.stdout_buf):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def test_dom_driver_markdown_and_turn_matching_in_node(self):
+        script = r"""
+const assert = require('assert');
+const d = require(process.argv[1]);
+
+assert.strictEqual(d.turnMatches('Job ID: web-1 Target: chrome/1/gemini hello', 'web-1', 'chrome/1/gemini', 1), true);
+assert.strictEqual(d.turnMatches('Job ID: web-1 Target: chrome/1/gemini Round: 2 fix', 'web-1', 'chrome/1/gemini', 1), false);
+assert.strictEqual(d.turnMatches('Job ID: web-1 Target: chrome/1/gemini Round: 2 fix', 'web-1', 'chrome/1/gemini', 2), true);
+assert.strictEqual(d.turnMatches('Job ID: web-1 Target: chrome/1/gemini Round: 20 fix', 'web-1', 'chrome/1/gemini', 2), false);
+assert.strictEqual(d.isConversationUrl('gemini', 'https://gemini.google.com/app/abc123'), true);
+assert.strictEqual(d.isConversationUrl('gemini', 'https://gemini.google.com/app'), false);
+assert.strictEqual(d.isConversationUrl('chatgpt', 'https://chatgpt.com/c/6b12b10a-a200'), true);
+
+function textNode(v) { return { nodeType: 3, nodeValue: v, textContent: v }; }
+function el(tag, attrs, children) {
+  const node = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    className: (attrs && attrs.class) || '',
+    _attrs: attrs || {},
+    childNodes: children || [],
+    children: (children || []).filter(c => c.nodeType === 1),
+    getAttribute(k) { return this._attrs[k] || null; },
+    get textContent() { return this.childNodes.map(c => c.textContent).join(''); },
+    querySelector(sel) {
+      const parts = sel.split(',').map(s => s.trim());
+      for (const p of parts) {
+        const found = find(this, p);
+        if (found) return found;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const tags = sel.split(',').map(s => s.trim().toLowerCase());
+      (function rec(n) {
+        for (const c of n.children || []) {
+          if (tags.includes(c.tagName.toLowerCase())) out.push(c);
+          rec(c);
+        }
+      })(this);
+      return out;
+    }
+  };
+  function find(root, sel) {
+    for (const c of root.children || []) {
+      if (sel === 'code' && c.tagName === 'CODE') return c;
+      if (sel === 'pre code' && c.tagName === 'CODE') return c;
+      if (sel === '.code-block-decoration' && c.className.includes('code-block-decoration')) return c;
+      const r = find(c, sel);
+      if (r) return r;
+    }
+    return null;
+  }
+  return node;
+}
+
+const root = el('div', {}, [
+  el('model-thoughts', {}, [el('p', {}, [textNode('internal hidden thought')])]),
+  el('h2', {}, [textNode('根因分析')]),
+  el('p', {}, [textNode('在 '), el('code', {}, [textNode('await')]), textNode(' 期间发生重入。')]),
+  el('pre', {}, [el('code', { class: 'language-diff' }, [textNode('--- a/a.swift\n+++ b/a.swift\n@@ -1 +1 @@\n-old\n+new\n')])]),
+]);
+const md = d.domToMarkdown(root);
+assert.ok(!md.includes('internal hidden thought'), md);
+assert.ok(md.includes('## 根因分析'), md);
+assert.ok(md.includes('在 `await` 期间发生重入。'), md);
+assert.ok(md.includes('```diff\n--- a/a.swift'), md);
+console.log('NODE_DOM_DRIVER_OK');
+"""
+        res = subprocess.run(["node", "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
+        self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+        self.assertIn("NODE_DOM_DRIVER_OK", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

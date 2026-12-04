@@ -1,38 +1,32 @@
 # Web Handoff for Antigravity
 
-把开发任务拆分或发送到你指定的 Gemini、ChatGPT 或 Grok 网页会话，自动收回完整 Markdown 答复并提取为候选补丁，在本地运行编译与测试验证，失败时定向追问原网页会话。
+通过 **Chrome MV3 后台扩展 + 1–8 编号彩色标签页组**，让 Antigravity 在完全不抢前台焦点、不打断日常使用的前提下，把开发任务拆分给多个已登录的 Gemini、ChatGPT 和 Grok 网页标签页并行执行，自动收回完整 Markdown 答复并提取为候选补丁，在本地运行编译与测试验证，失败时定向追问原后台对话。
 
-## 安装
+## 核心特点
 
-[下载 Web Handoff（macOS）](https://github.com/guogxy/antigravity-web-handoff/releases/latest/download/Web-Handoff-macOS.zip)。解压整个 ZIP 后双击 **Install.command**。也可以用 Antigravity CLI 安装：
+- **纯后台零打扰**：基于 Chrome Native Messaging + `chrome.tabs` / `chrome.tabGroups` / `chrome.scripting`，所有新建标签页（`active: false`）、输入提交、等待生成、DOM 转 Markdown 回收和原会话追问全部在后台完成，不跳窗口、不抢键鼠、不污染系统剪贴板。
+- **1–8 编号彩色标签页组**：仿照多会话分组工作台，提供 `1`（蓝）到 `8`（红）八个可折叠标签页组（目标写法 `chrome/1/gemini`..`chrome/8/grok` 或简写 `1/gemini`）。扩展弹窗内置 1–8 快捷网格，随时一键折叠或切到任意分组查看。
+- **工程闭环（拆题 → 回收 → 候选补丁 → 本地验证 → 原会话追问）**：
+  - 支持 `--subtask` / `--tasks-file` 为各分组分配独立职责、仓库内上下文文件与验收条件。
+  - 防半截截断：确认无活动 Stop 按钮 + 复制栏出现 + 双次快照稳定后才记为完成。
+  - 候选补丁隔离存入 `.git/ios-handoff/`（unified diff 自动执行只读 `git apply --check`），绝不盲目覆盖源码。
+  - `verify` 跑本地构建/测试，失败自动生成精简报错简报，`followup` 直接在原后台标签页发 `Round: 2+` 追问。
 
-```sh
-agy plugin install https://github.com/guogxy/antigravity-web-handoff
-```
+## 安装与启用
 
-安装后，在 Antigravity 打开本地 Git 项目并新建对话，输入 `/web-handoff`。脚本需要 Git 和 Python 3.9+；外部 Safari / Chrome 自动收发与追问需要 macOS、可用的 `/usr/bin/swift`，以及在「系统设置 → 隐私与安全性 → 辅助功能」中授予 **Antigravity** 权限。Web Handoff 使用独立的插件目录和命令，可与原版 `/ios-handoff` 并行安装。
+1. 双击 **Install.command**（或用 `agy plugin install https://github.com/guogxy/antigravity-web-handoff` 安装后运行 `browser_handoff.py chrome-setup`），自动注册本机 Chrome Native Messaging 宿主。
+2. 在 Chrome 打开 `chrome://extensions` → 开启右上角 **开发者模式** → 点击 **加载已解压的扩展程序** → 选择：
+   `~/.gemini/config/plugins/antigravity-web-handoff/skills/web-handoff/chrome-extension`
+3. 在 Antigravity 打开任意 Git 项目，输入：
+   > `/web-handoff 用后台 Chrome 1 号分组 Gemini 查并发竞态、2 号分组 ChatGPT 写修复 diff，收回两份结果并在本地验证。`
 
-## 闭环用法（拆题 → 并行派单 → 回收候选补丁 → 本地验证 → 原会话追问）
+详细命令与多轮恢复指南见 [后台 Chrome 1–8 分组操作手册](skills/web-handoff/WEB.md)。
 
-在 Antigravity 打开一个 Git 项目，既可以把同一问题发往多处，也可以让 Antigravity 按职责拆分任务闭环执行：
+## 可选云端与兼容流程
 
-> `/web-handoff 审查图片缓存的并发问题：让 Safari 的 Gemini 查 await 前后的竞态风险，让 Chrome 的 ChatGPT 设计复现测试，收回两份结果并在本地跑测试验证。`
-
-- **独立子任务**：支持 `--subtask TARGET=QUESTION` 与 `--tasks-file`，为每个浏览器会话指定独立角色、上下文文件与验收条件。
-- **防截断回收与候选补丁隔离**：等待网页端生成完毕（无活动停止按钮、出现回复复制栏且文本稳定）后无损读取 Markdown 并恢复系统剪贴板；代码块与 unified diff 自动存入 `.git/ios-handoff/` 下的候选目录（自动执行只读 `git apply --check`），绝不盲目覆盖工程源码。
-- **本地验证与原会话追问**：通过 `verify` 运行本地 `swift test` / `xcodebuild` / 单元测试，失败时自动生成精简报错简报，用 `followup` 发回原网页对话（`Round: 2+`）继续迭代。
-- **安全防重发**：发送中断记为 `uncertain`，通过 `reconcile` 只读核对原对话消息，不自动换号重发。详细命令见 [操作手册与闭环指南](skills/web-handoff/WEB.md)。
-
-## 可选云端流程
-
-已有 Gemini Tasks 或 Grok Automations 的用户可继续通过 Gmail 或 Grok 签名 Webhook 派发 GitHub Issue，并收取 Google Docs 报告。[云端设置](skills/web-handoff/SETUP.md) · [MCP 与触发规则](TRIGGER_RULES.md)
+- 兼容原版 Gmail / Google Drive / Grok 签名 Webhook 云端研究流程（[SETUP.md](skills/web-handoff/SETUP.md)）。
+- 兼容 Safari / Antigravity 内置浏览器以及 `import-reply` 手动导入流程。
 
 ## English
 
-Install Web Handoff, open a Git project in Antigravity, and invoke `/web-handoff`. Split engineering tasks across signed-in Safari/Chrome Gemini and ChatGPT sessions, collect completed Markdown replies as isolated candidate patches, run local verification commands, and send targeted error follow-ups in the same conversation thread. [Browser workflow](skills/web-handoff/WEB.md)
-
-## 日本語
-
-Web Handoff をインストールし、Antigravity で Git プロジェクトを開いて `/web-handoff` を実行します。Safari / Chrome のログイン済み Gemini・ChatGPT セッションへサブタスクを振り分け、完了した Markdown 回答を候補パッチとして回収し、ローカル検証と同一スレッドでの追加質問まで一貫して行えます。[ブラウザ連携手順](skills/web-handoff/WEB.md)
-
-项目源自 [Antigravity iOS Workflow](https://github.com/guogxy/antigravity-ios-workflow)。[三语指南](https://guogxy.github.io/antigravity-web-handoff/) · [MIT License](LICENSE)
+Install Web Handoff, load its bundled `chrome-extension/` once in `chrome://extensions`, and invoke `/web-handoff` in Antigravity. Dispatch subtasks silently to background Chrome Tab Groups `1`–`8` (`chrome/1/gemini` .. `chrome/8/grok`) without stealing focus or clipboard, collect stable Markdown replies as isolated candidate patches, run local verification commands, and send targeted in-thread follow-ups. [Browser workflow](skills/web-handoff/WEB.md)

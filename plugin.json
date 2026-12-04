@@ -2,14 +2,14 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-web-handoff",
   "displayName": "Web Handoff",
-  "version": "1.2.0-beta.1",
-  "description": "Split tasks across signed-in Gemini, ChatGPT, or Grok browser sessions, collect Markdown replies as candidate patches, follow up in the same chat, and verify locally.",
+  "version": "1.3.0-beta.1",
+  "description": "Background Chrome Tab Groups (1-8) controller for Antigravity: split tasks across signed-in Gemini, ChatGPT, and Grok tabs without stealing focus, collect Markdown replies as candidate patches, follow up in-thread, and verify locally.",
   "repository": "https://github.com/guogxy/antigravity-web-handoff",
   "homepage": "https://guogxy.github.io/antigravity-web-handoff/",
   "license": "MIT",
   "suggestedPrompts": [
-    "/web-handoff 审查当前项目的并发问题：让 Safari 的 Gemini 查竞态风险，让 Chrome 的 ChatGPT 设计复现测试，收回两份结果并在本地验证。",
-    "/web-handoff 把「2 加 3 等于几？」发给 Safari 和 Chrome 里当前登录的 Gemini 和 ChatGPT，并收回各自回复。",
-    "/web-handoff 网页试派。预览发给 Safari 的 Gemini 和 Chrome 的 ChatGPT 的子任务，列出目标账号。"
+    "/web-handoff 用后台 Chrome 1 号分组 Gemini 查并发竞态、2 号分组 ChatGPT 写修复 diff，收回两份结果并在本地验证。",
+    "/web-handoff 初始化 Chrome 1-8 编号标签页组并检查后台扩展连接状态。",
+    "/web-handoff 把 Chrome 1-8 分组全部折叠，或帮我切到 2 号分组查看回复。"
   ]
 }

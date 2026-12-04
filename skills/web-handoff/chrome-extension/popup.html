@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Web Handoff 1-8 分组</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      width: 340px;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .title { font-weight: 700; font-size: 14px; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge.ok { background: #064e3b; color: #6ee7b7; }
+    .badge.off { background: #7f1d1d; color: #fca5a5; }
+    .toolbar {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    button:hover { border-color: #60a5fa; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .slot {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .slot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 12px;
+      color: #0f172a;
+    }
+    .c-blue { background: #60a5fa; }
+    .c-cyan { background: #22d3ee; }
+    .c-green { background: #4ade80; }
+    .c-yellow { background: #facc15; }
+    .c-orange { background: #fb923c; }
+    .c-pink { background: #f472b6; }
+    .c-purple { background: #c084fc; }
+    .c-red { background: #f87171; }
+    .meta {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .actions {
+      display: flex;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .actions button {
+      flex: 1;
+      padding: 3px 4px;
+      font-size: 11px;
+    }
+    .err {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #fca5a5;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">Web Handoff · 分组 1–8</div>
+    <span id="connBadge" class="badge off">连接中...</span>
+  </div>
+  <div class="toolbar">
+    <button id="btnInit4">建 1–4 组</button>
+    <button id="btnInit8">建 1–8 组</button>
+    <button id="btnCollapse">全部折叠</button>
+    <button id="btnReconnect">重连</button>
+  </div>
+  <div id="grid" class="grid"></div>
+  <div id="errBox" class="err"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
