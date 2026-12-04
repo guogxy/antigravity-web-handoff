@@ -158,7 +158,7 @@ def main(argv=None):
             result = action(repo, args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (handoff.HandoffError, OSError, ValueError, KeyError, TypeError) as error:
-        print(f"ios-handoff: {error}", file=sys.stderr)
+        print(f"web-handoff: {error}", file=sys.stderr)
         return 2
     return 0
 

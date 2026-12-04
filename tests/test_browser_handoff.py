@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "ios-handoff" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts"
 ISSUE = "https://github.com/example/ios-app/issues/17"
 QUESTION = "Which SwiftUI API handles this image?\n请附 Apple 文档链接。"
 ORIGINS = {

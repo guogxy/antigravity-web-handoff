@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "ios-handoff" / "scripts" / "grok_webhook.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts" / "grok_webhook.py"
 SPEC = importlib.util.spec_from_file_location("grok_webhook", SCRIPT)
 grok_webhook = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(grok_webhook)

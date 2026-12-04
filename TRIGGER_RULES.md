@@ -1,6 +1,6 @@
 # Integration setup and handoffs
 
-For the installable Gemini Tasks and Grok web workflow, start with the [iOS Handoff setup guide](skills/ios-handoff/SETUP.md). The optional MCP integrations below can also be configured independently. Use a private app repository or workspace for actual handoffs. The optional Xcode bridge and remote MCP entries are disabled by default. Each provider integration needs its own connection, permissions, and account availability.
+Use [Web Handoff](skills/web-handoff/WEB.md) for direct browser dispatch, or [the optional cloud setup guide](skills/web-handoff/SETUP.md) for Gemini Tasks and Grok Automations. The optional MCP integrations below can also be configured independently. Use a private app repository or workspace for actual handoffs. The optional Xcode bridge and remote MCP entries are disabled by default. Each provider integration needs its own connection, permissions, and account availability.
 
 ## Local build and synchronous Codex review
 

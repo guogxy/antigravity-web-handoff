@@ -1,14 +1,14 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
-  "name": "antigravity-ios-workflow",
-  "displayName": "iOS Handoff",
+  "name": "antigravity-web-handoff",
+  "displayName": "Web Handoff",
   "version": "1.1.0-beta.1",
-  "description": "Dispatch a question to selected browser accounts or send an iOS issue through the Gemini and Grok cloud workflow.",
-  "repository": "https://github.com/guogxy/antigravity-ios-workflow",
-  "homepage": "https://guogxy.github.io/antigravity-ios-workflow/",
+  "description": "Send questions to selected Gemini, ChatGPT, or Grok browser sessions and record each submission.",
+  "repository": "https://github.com/guogxy/antigravity-web-handoff",
+  "homepage": "https://guogxy.github.io/antigravity-web-handoff/",
   "license": "MIT",
   "suggestedPrompts": [
-    "用 /ios-handoff 准备这个 iOS Issue 的 Gemini 和 Grok 任务简报。",
-    "/ios-handoff 网页试派。预览发给 Safari 的 Gemini 和 Chrome 的 ChatGPT 的问题，列出目标账号。"
+    "/web-handoff 绑定 Safari 里当前登录的 Gemini 账号。",
+    "/web-handoff 网页试派。预览发给 Safari 的 Gemini 和 Chrome 的 ChatGPT 的问题，列出目标账号。"
   ]
 }

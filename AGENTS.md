@@ -15,7 +15,7 @@
 - **L1 Local (Default)**: Handle routine SwiftUI/ViewModel edits, builds, and unit tests locally.
 - **L2 Sync Reasoning (Codex CLI)**. For difficult Swift 6 concurrency (`Sendable`, `@MainActor`) or Metal/Core Image bugs, run `codex exec --sandbox read-only --ephemeral -` with a reviewed brief. Ask for a root cause, minimal patch, and verification steps.
 - **L3 Async Handoffs**. Use an account-configured Gemini Tasks Gmail monitor for research, dots in a connected Slack conversation for delegation, or your installed Grok Build integration for timely tooling reports and review.
-- **Local browser dispatch**. For an explicit request to send a question to signed-in browser accounts, use the browser mode in [iOS Handoff](skills/ios-handoff/WEB.md). Check the requested browser, service and account for each delivery and record its own receipt.
+- **Local browser dispatch**. For an explicit request to send a question to signed-in browser accounts, use the browser mode in [Web Handoff](skills/web-handoff/WEB.md) and invoke `/web-handoff`. Check the requested browser, service and account for each delivery and record its own receipt.
 - Keep signing material, tokens, customer data, and unrelated source out of handoff briefs. Record vetted findings in `Plan.md` and review proposed changes before merging.
 
 See [TRIGGER_RULES.md](TRIGGER_RULES.md) for provider setup.

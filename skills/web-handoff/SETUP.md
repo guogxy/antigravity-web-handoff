@@ -1,4 +1,4 @@
-# iOS Handoff 设置
+# Web Handoff 的可选云端设置
 
 准备两样东西：接收研究任务的 Gmail 地址（以下称账号 A），以及用于收报告的 Google Drive 文件夹，例如 `iOS-AI-Results`。推荐用另一账号 B 从 Antigravity 发件，让消息成为 A 的新收件。两个网页账号都要能在该文件夹新建 Google Docs，负责收件的本地账号要能读取文档正文。
 
@@ -16,7 +16,7 @@ Grok 有 Webhook 入口时也可选用它。在 Grok Automation 添加 **Webhook
 
 ## 使用 Antigravity 已连接的 Gmail 和 Drive（推荐）
 
-如果会话里已有 Gmail 发信、Drive 搜索及文档正文读取工具，就可以复用这些权限。用下方命令记住目标收件地址及文件夹。此模式只在本地保存路由信息，发信与读取正文由当前会话中的工具执行。如果收件工具只能列文件，应再连接能读取 Google Docs 正文的工具。两个网页触发器及其 Drive 设置仍需完成。
+如果会话里已有 Gmail 发信、Drive 搜索及文档正文读取工具，就可以复用这些权限。用下方命令记住目标收件地址及文件夹。本地路由保存在 `~/.config/web-handoff/tools.json`，设置了 `XDG_CONFIG_HOME` 时用该目录下的 `web-handoff/tools.json`。发信与读取正文由当前会话中的工具执行。如果收件工具只能列文件，应再连接能读取 Google Docs 正文的工具。两个网页触发器及其 Drive 设置仍需完成。
 
 ```sh
 python3 connected_apps.py setup --inbox 'account-a@example.com' --folder 'DRIVE_FOLDER_ID'
@@ -26,7 +26,7 @@ python3 connected_apps.py settings
 **派单。** 用 `workflow.py prepare` 生成 JOB_ID。用 `connected_apps.py plan --repo . --job-id JOB_ID` 预览。用户要求派单后，用 `reserve` 取得本次可发送的邮件和相应提供方的 claim。将 stdout 写入仅当前用户可读的临时文件。检查命令退出状态并解析 JSON；只有 claims 非空才使用 Gmail 工具，按返回的 to、subject、body 原样发送一次。
 
 ```sh
-reservation="$(mktemp -t ios-handoff-claims)"
+reservation="$(mktemp -t web-handoff-claims)"
 python3 connected_apps.py reserve --repo . --job-id JOB_ID > "$reservation"
 ```
 
@@ -52,7 +52,7 @@ Grok 报告改用 `--provider grok`。只有成功验证并落盘的报告可以
 适用于已安装 Git 和 Python 3.9+ 的 macOS 或 Linux。所有脚本都在当前技能的 `scripts/` 中，插件命令可以直接定位。手动运行时请使用脚本的实际路径。
 
 1. 在自己的 Google Cloud 项目启用 **Gmail API** 和 **Google Drive API**。配置 OAuth consent screen；如果应用处于 Testing，把派单账号 B 加入测试用户。创建 **Desktop app** 类型的 OAuth client，将 JSON 下载到本机。外部应用在 Testing 状态下的刷新令牌可能在七天后过期，需要重新登录。[桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [令牌有效期](https://developers.google.com/identity/protocols/oauth2#expiration)
-2. 运行以下命令，在系统浏览器里选 B 并同意 Gmail 发信及 Drive 只读权限。插件用本机回调和 PKCE 获取授权，验证 B 能读取目标文件夹后保存配置。刷新令牌和客户端信息位于 `~/.config/ios-ai-handoff/google.json`，或 XDG_CONFIG_HOME 指定的配置目录，文件权限为 0600。移除本地文件并在 Google 账号取消第三方访问即可断开。
+2. 运行以下命令，在系统浏览器里选 B 并同意 Gmail 发信及 Drive 只读权限。插件用本机回调和 PKCE 获取授权，验证 B 能读取目标文件夹后保存配置。刷新令牌和客户端信息保存在 `~/.config/web-handoff/google.json`，设置了 `XDG_CONFIG_HOME` 时用该目录下的 `web-handoff/google.json`。文件权限为 0600。移除本地文件并在 Google 账号取消第三方访问即可断开。
 3. 用一个不含私有源码的真实 Issue 试跑。执行 prepare 和 dry-run 可预览目标，dispatch 才会发出请求。
 
 ```sh

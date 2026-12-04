@@ -1,6 +1,6 @@
 # 网页即时派单
 
-在 Antigravity 输入 `/ios-handoff 网页派单：把下面的问题发到 Chrome 的 ChatGPT 和 Safari 的 Gemini`，再给出问题。已有作业可直接提供 `JOB_ID`。先选定目标，再逐个发送。每个目标由浏览器和站点组成，实际收到问题的账号和工作区由当前页面决定。
+在 Antigravity 输入 `/web-handoff 网页派单：把下面的问题发到 Chrome 的 ChatGPT 和 Safari 的 Gemini`，再给出问题。已有作业可直接提供 `JOB_ID`。先选定目标，再逐个发送。每个目标由浏览器和站点组成，实际收到问题的账号和工作区由当前页面决定。
 
 ## 绑定浏览器和账号
 
@@ -10,9 +10,11 @@
 | Chrome | `chrome/gemini` | `chrome/chatgpt` | `chrome/grok` |
 | Antigravity 内置 | `antigravity/gemini` | `antigravity/chatgpt` | `antigravity/grok` |
 
-三个站点入口分别是 `https://gemini.google.com/app`、`https://chatgpt.com/` 和 `https://grok.com/`。用户先在需要的浏览器完成登录，再提出 `/ios-handoff 绑定 Safari 的 Gemini`。从该站点的账号菜单选取能在日后唯一核对的显示标识，例如邮箱。ChatGPT 若有多个工作区，将账号和工作区一起记录。`safari/gemini` 是目标名称。同一站点的两个浏览器若显示同一个账号及工作区，报告重复绑定。用户指定不同账号时跳过重复目标。独立审阅使用各账号的新聊天。
+三个站点入口分别是 `https://gemini.google.com/app`、`https://chatgpt.com/` 和 `https://grok.com/`。用户先在需要的浏览器完成登录，再提出 `/web-handoff 绑定 Safari 的 Gemini`。从该站点的账号菜单选取能在日后唯一核对的显示标识，例如邮箱。ChatGPT 若有多个工作区，将账号和工作区一起记录。`safari/gemini` 是目标名称。同一站点的两个浏览器若显示同一个账号及工作区，报告重复绑定。用户指定不同账号时跳过重复目标。独立审阅使用各账号的新聊天。
 
-下文 `SCRIPT` 是已安装技能内 `scripts/browser_handoff.py` 的绝对路径，`PROJECT` 是 iOS 项目的 Git 工作区。账号显示标识用于本机核对，绑定命令只保存该标识。重新登录或更换账号后，核对并按需更新后续作业的绑定。已有作业按其保留的绑定执行。账号或工作区无法唯一核对时，暂停代发。凭据、验证码和会话信息都留在浏览器。
+下文 `SCRIPT` 是已安装技能内 `scripts/browser_handoff.py` 的绝对路径，`PROJECT` 是项目的 Git 工作区。账号显示标识用于本机核对，绑定命令只保存该标识。重新登录或更换账号后，核对身份并更新后续作业的绑定。已有作业沿用原绑定。账号或工作区无法唯一核对时，暂停代发。凭据、验证码和会话信息都留在浏览器。
+
+外部 Safari、Chrome 与内置浏览器的授权分别生效。在 Antigravity 中，可先请代理列出它当前能用的外部浏览器工具。Chrome DevTools MCP 提供 `list_pages`，可用于只读检测是否已连上日常使用的 Chrome。Safari 需要宿主提供已获授权的原生应用控制。检查内置浏览器时请用当前桌面 Antigravity 的侧栏子代理，单独核对网页显示的登录状态。
 
 ```sh
 python3 "$SCRIPT" bind --repo "$PROJECT" --target safari/gemini --identity 'review-a@example.invalid'
@@ -34,7 +36,7 @@ python3 "$SCRIPT" plan --repo "$PROJECT" --job-id "$JOB_ID" \
   --target safari/gemini --target chrome/chatgpt
 ```
 
-`start` 和 `plan` 只产生本地记录。先展示本次目标、身份标识及待发送的问题。`requested_targets` 是本轮指定的目标，按这份列表派送。`targets` 保存该作业已选过的所有目标，可用于查状态。`/ios-handoff 网页试派到 Chrome/ChatGPT` 默认停在本地预览。若用户明确要做一次真实试发，用一条没有项目细节的合成问题，只发到指定的测试目标，并按真实派单记录结果。
+`start` 和 `plan` 只产生本地记录。先展示本次目标、身份标识及待发送的问题。`requested_targets` 是本轮指定的目标，按这份列表派送。`targets` 保存该作业已选过的所有目标，可用于查状态。`/web-handoff 网页试派到 Chrome/ChatGPT` 默认停在本地预览。若用户明确要做一次真实试发，用一条没有项目细节的合成问题，只发到指定的测试目标，并按真实派单记录结果。
 
 ## 逐个发送
 

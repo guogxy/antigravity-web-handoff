@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>iOS Multi-AI Workflow (2026) — Antigravity / Codex + 2× Gemini Pro + GPT Pro + OpenAI dots + Grok Bot</title>
+<title>Web Handoff for Antigravity</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -106,7 +106,7 @@ ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
 <body>
 
 <nav class="topbar" aria-label="Language switcher">
-  <div class="topbar-meta">2026-12-03 · iOS Multi-AI Workflow Guide</div>
+  <div class="topbar-meta">Web Handoff · 1.1.0-beta.1</div>
   <div class="lang-switch" role="group" aria-label="Select Language">
     <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="true">中文</button>
     <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">English</button>
@@ -115,16 +115,27 @@ ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
 </nav>
 
 <header class="hero">
-  <h1>
-    <span class="lang-zh">主力本地跑编译，双浏览器分流配额，把 GPT Pro 留给最硬的 iOS 骨头</span>
-    <span class="lang-en">Compile Locally, Split Quotas Across Two Browsers, Reserve GPT Pro for the Hardest iOS Bottlenecks</span>
-    <span class="lang-ja">ローカルでビルドを回し、2ブラウザで枠を分離し、GPT Proは最難関のiOS課題に温存する</span>
-  </h1>
-  <p class="measure">
-    <span class="lang-zh"><a href="https://github.com/guogxy/antigravity-ios-workflow/releases/latest/download/iOS-Handoff-macOS.zip">下载 iOS Handoff 插件（macOS）</a> · <a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/skills/ios-handoff/SETUP.md">配置 Gemini 和 Grok 网页派单</a></span>
-    <span class="lang-en"><a href="https://github.com/guogxy/antigravity-ios-workflow/releases/latest/download/iOS-Handoff-macOS.zip">Download iOS Handoff for macOS</a> · <a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/skills/ios-handoff/SETUP.md">Set up Gemini and Grok</a></span>
-    <span class="lang-ja"><a href="https://github.com/guogxy/antigravity-ios-workflow/releases/latest/download/iOS-Handoff-macOS.zip">iOS Handoff をダウンロード（macOS）</a> · <a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/skills/ios-handoff/SETUP.md">GeminiとGrokの連携設定</a></span>
+  <h1>Web Handoff for Antigravity</h1>
+  <p class="deck">
+    <span class="lang-zh">从 Antigravity 把问题发到你指定的 Gemini、ChatGPT 或 Grok 网页。每个目标单独核对账号并记录发送状态，答案在原聊天查看。</span>
+    <span class="lang-en">Send questions from Antigravity to selected Gemini, ChatGPT, or Grok browser sessions. Verify the account and track each submission. Read the answers in the original chats.</span>
+    <span class="lang-ja">Antigravity から、指定した Gemini、ChatGPT、Grok の Web セッションに質問を送信します。送信先ごとにアカウントと送信状況を確認でき、回答は元のチャットで閲覧できます。</span>
   </p>
+  <p class="measure">
+    <span class="lang-zh"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.1/Web-Handoff-macOS.zip">下载 Web Handoff（macOS）</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">网页派单手册</a></span>
+    <span class="lang-en"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.1/Web-Handoff-macOS.zip">Download Web Handoff for macOS</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">Browser handoff guide</a></span>
+    <span class="lang-ja"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.1/Web-Handoff-macOS.zip">Web Handoff をダウンロード（macOS）</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">ブラウザ連携手順</a></span>
+  </p>
+  <p class="measure">
+    <span class="lang-zh">解压 ZIP，双击 <code>Install.command</code>，在 Git 项目中输入 <code>/web-handoff</code>。</span>
+    <span class="lang-en">Unzip the download, open <code>Install.command</code>, and invoke <code>/web-handoff</code> in a Git project.</span>
+    <span class="lang-ja">ZIP を展開して <code>Install.command</code> を開き、Git プロジェクトで <code>/web-handoff</code> を実行します。</span>
+  </p>
+</header>
+
+<main>
+  <section class="sec">
+  <h2><span class="lang-zh">iOS 多模型协作参考</span><span class="lang-en">iOS multi-model workflow reference</span><span class="lang-ja">iOS マルチモデル連携の参考資料</span></h2>
   <p class="deck">
     <span class="lang-zh">截至 2026 年 12 月 3 日，OpenAI 的 <strong>dots</strong> 与 SpaceXSI 的 <strong>Grok Bot / Grok Build 2.0</strong>（原 Cursor）都已是成熟上线的 24/7 云端代理；同时 OpenAI 本月起将 ChatGPT 与 Codex 并入共享 Token 额度池。面向 iOS 26+（Swift / SwiftUI / Metal / RAW 等本地重编译项目），用“本地主力 + 双浏览器 Gemini Pro + 异步事件总线”才能真正协同提速。</span>
     <span class="lang-en">As of December 3, 2026, OpenAI <strong>dots</strong> and SpaceXSI <strong>Grok Bot / Grok Build 2.0</strong> (formerly Cursor) are live 24/7 cloud agents, while OpenAI now shares a single token pool across ChatGPT and Codex. For iOS 26+ (Swift / SwiftUI / Metal / RAW) projects, pairing a local primary engine with dual-browser Gemini Pro and an async event bus unlocks real speed without quota collisions.</span>
@@ -181,9 +192,7 @@ ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
       </div>
     </div>
   </div>
-</header>
-
-<main>
+  </section>
   <section class="sec">
     <h2>
       <span class="lang-zh">五层协同分工与 2026 年 12 月配额矩阵</span>
@@ -311,7 +320,7 @@ ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
       </div>
       <div class="col-rule teal">
         <h3><span class="lang-zh">异步交接：Gmail、Slack 和 GitHub</span><span class="lang-en">Async Handoffs with Gmail, Slack, and GitHub</span><span class="lang-ja">Gmail・Slack・GitHubで非同期連携</span></h3>
-        <p><span class="lang-zh">在 Gemini Tasks 中创建 Gmail 监控，可用 <code>[TASK-RESEARCH]</code> 匹配邮件主题。通过已连接的 Slack 会话联系 dots，通过已安装的 Grok Build 集成处理指定的 GitHub 或 Slack 任务。配置步骤见 <a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/TRIGGER_RULES.md">触发规则</a>。</span><span class="lang-en">Create a Gmail monitor in Gemini Tasks and use a subject marker such as <code>[TASK-RESEARCH]</code>. Reach dots through a connected Slack conversation and send selected GitHub or Slack tasks to the installed Grok Build integration. See the <a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/TRIGGER_RULES.md">setup and handoff rules</a>.</span><span class="lang-ja">Gemini TasksでGmailモニターを作成し、件名の <code>[TASK-RESEARCH]</code> などに一致させます。dotsは接続済みのSlack会話から、Grok Buildは導入済みのGitHubまたはSlack連携から利用します。設定は<a href="https://github.com/guogxy/antigravity-ios-workflow/blob/main/TRIGGER_RULES.md">連携ルール</a>を参照してください。</span></p>
+        <p><span class="lang-zh">在 Gemini Tasks 中创建 Gmail 监控，可用 <code>[TASK-RESEARCH]</code> 匹配邮件主题。通过已连接的 Slack 会话联系 dots，通过已安装的 Grok Build 集成处理指定的 GitHub 或 Slack 任务。配置步骤见 <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">触发规则</a>。</span><span class="lang-en">Create a Gmail monitor in Gemini Tasks and use a subject marker such as <code>[TASK-RESEARCH]</code>. Reach dots through a connected Slack conversation and send selected GitHub or Slack tasks to the installed Grok Build integration. See the <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">setup and handoff rules</a>.</span><span class="lang-ja">Gemini TasksでGmailモニターを作成し、件名の <code>[TASK-RESEARCH]</code> などに一致させます。dotsは接続済みのSlack会話から、Grok Buildは導入済みのGitHubまたはSlack連携から利用します。設定は<a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">連携ルール</a>を参照してください。</span></p>
       </div>
     </div>
   </section>
@@ -359,6 +368,7 @@ Read AGENTS.md and Plan.md. Execute inside an isolated Git worktree; use XcodeWr
   <section class="sec">
     <h2>Sources</h2>
     <ol class="sources-list">
+      <li><a href="https://github.com/guogxy/antigravity-ios-workflow">Antigravity iOS Workflow</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/LICENSE">MIT License</a></li>
       <li><a href="https://support.google.com/gemini/answer/16275805">Gemini Apps usage limits</a></li>
       <li><a href="https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/choose-runtime">Grok Build runtime environments</a></li>
       <li><a href="https://fastero.com/blog/google-antigravity" target="_blank" rel="noopener noreferrer">Google Antigravity 2.0 Guide — Fastero</a></li>
@@ -391,13 +401,13 @@ Read AGENTS.md and Plan.md. Execute inside an isolated Git worktree; use XcodeWr
     buttons.forEach(function (btn) {
       btn.setAttribute('aria-pressed', btn.getAttribute('data-set-lang') === lang ? 'true' : 'false');
     });
-    try { localStorage.setItem('ios_ai_guide_lang', lang); } catch (e) {}
+    try { localStorage.setItem('antigravity_web_handoff_lang', lang); } catch (e) {}
   }
   buttons.forEach(function (btn) {
     btn.addEventListener('click', function () { applyLang(btn.getAttribute('data-set-lang')); });
   });
   var saved = null;
-  try { saved = localStorage.getItem('ios_ai_guide_lang'); } catch (e) {}
+  try { saved = localStorage.getItem('antigravity_web_handoff_lang'); } catch (e) {}
   applyLang(saved || 'zh');
 })();
 </script>

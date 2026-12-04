@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "ios-handoff" / "scripts" / "handoff.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts" / "handoff.py"
 ISSUE_URL = "https://github.com/example/ios-app/issues/17"
 QUESTION = "Inspect Swift concurrency in the image importer."
 

@@ -1,21 +1,21 @@
 ---
-name: ios-handoff
-description: 为 iOS 项目向用户指定的 Safari、Chrome 或 Antigravity 网页会话派发问题，或通过 Gemini Tasks 和 Grok 云端流程派发 GitHub Issue 并收取 Google Docs 报告。
+name: web-handoff
+description: 向用户指定的 Safari、Chrome 或 Antigravity 中的 Gemini、ChatGPT 或 Grok 会话发送问题并记录状态。也可按配置派发 GitHub Issue 并收取 Google Docs 报告。
 ---
 
-# iOS Handoff
+# Web Handoff
 
 Use the scripts next to this SKILL.md. Resolve their absolute paths from the installed skill. Run them with Python 3.9+ on macOS or Linux and pass the user's actual Git checkout with `--repo`. Throughout this guide `workflow.py`, `handoff.py`, and `connected_apps.py` refer to files inside this skill's `scripts/` directory. Keep arguments as separate values. Never put secrets in a prompt or a project file.
 
 ## Browser handoff
 
-For `/ios-handoff` requests to bind a browser, try a web handoff, or send questions to specific logged-in web sessions, read [WEB.md](WEB.md). Resolve each destination as a named browser and site. Use `browser_handoff.py start` for a question or brief without an Issue, or `plan` for an existing job. Dispatch from the current `requested_targets` list. A trial defaults to local preview. A real dispatch uses the host's authorized browser or accessibility tool, or a manual clipboard handoff when required by the provider or the available tools.
+For `/web-handoff` requests to bind a browser, try a web handoff, or send questions to specific logged-in web sessions, read [WEB.md](WEB.md). Resolve each destination as a named browser and site. Use `browser_handoff.py start` for a question or brief without an Issue, or `plan` for an existing job. Dispatch from the current `requested_targets` list. A trial defaults to local preview. A real dispatch uses the host's authorized browser or accessibility tool, or a manual clipboard handoff when required by the provider or the available tools.
 
 Confirm the actual signed-in identity and workspace before sending. If the user asked for distinct accounts, report and skip duplicate identities. Keep existing drafts intact and use a new chat for a standalone question. Claim each target immediately before its submission. Send ready targets promptly and let their answers generate in parallel. Serialize work that shares the system clipboard or Safari foreground focus. Record a send using the newly visible matching user message or the user's explicit confirmation. The user reviews replies in the selected web conversation. For a crash or uncertain delivery, reconcile the original claim in the same session before any retry.
 
 ## Setup
 
-For a bare `/ios-handoff`, check local readiness and show how to name the browser and site for a direct web send. For `/ios-handoff 初始化`, run `workflow.py doctor --repo PROJECT` and show which connections are configured. For the asynchronous email and webhook routes, use [SETUP.md](SETUP.md), including the two provider prompts. If Gmail and Google Drive/Docs tools are already available in this Antigravity session, use the connected-apps route. For standalone operation, use the Desktop OAuth route. Present receipt/summary data only. User OAuth decisions and creation of the two web triggers happen in the provider interfaces. If one provider is unavailable, agree on the available route before dispatching.
+For a bare `/web-handoff`, check local readiness and show how to name the browser and site for a direct web send. For `/web-handoff 初始化`, run `workflow.py doctor --repo PROJECT` and show which connections are configured. For the asynchronous email and webhook routes, use [SETUP.md](SETUP.md), including the two provider prompts. If Gmail and Google Drive/Docs tools are already available in this Antigravity session, use the connected-apps route. For standalone operation, use the Desktop OAuth route. Present receipt/summary data only. User OAuth decisions and creation of the two web triggers happen in the provider interfaces. If one provider is unavailable, agree on the available route before dispatching.
 
 ## Prepare and dispatch
 

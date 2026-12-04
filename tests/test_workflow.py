@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "ios-handoff" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts"
 SPEC = importlib.util.spec_from_file_location("ios_handoff_workflow", SCRIPTS / "workflow.py")
 workflow = importlib.util.module_from_spec(SPEC)
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):

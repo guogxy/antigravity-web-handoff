@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "ios-handoff" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts"
 INBOX = "research@example.invalid"
 FOLDER_ID = "fixture_reporting_folder"
 ISSUE = "https://github.com/example/ios-app/issues/17"
@@ -24,7 +24,7 @@ class ConnectedAppsTests(unittest.TestCase):
         self.repo = self.directory / "repo"
         self.repo.mkdir()
         self.env = {**os.environ, "XDG_CONFIG_HOME": str(self.directory / "config")}
-        self.settings_path = self.directory / "config" / "ios-ai-handoff" / "tools.json"
+        self.settings_path = self.directory / "config" / "web-handoff" / "tools.json"
 
         self.git("init", "--quiet")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -69,9 +69,14 @@ class ConnectedAppsTests(unittest.TestCase):
         oauth = self.settings_path.with_name("google.json")
         original = '{"refresh_token":"fixture-only"}'
         oauth.write_text(original, encoding="utf-8")
+        legacy = self.settings_path.parents[1] / "ios-ai-handoff" / "tools.json"
+        legacy.parent.mkdir()
+        legacy_config = '{"inbox":"legacy@example.invalid"}'
+        legacy.write_text(legacy_config, encoding="utf-8")
         expected = {"mode": "connected_apps", "inbox": INBOX, "folder_id": FOLDER_ID}
         self.assertEqual(self.configure(), expected)
         self.assertEqual(oauth.read_text(encoding="utf-8"), original)
+        self.assertEqual(legacy.read_text(encoding="utf-8"), legacy_config)
         self.assertEqual(stat.S_IMODE(self.settings_path.stat().st_mode), 0o600)
 
         self.settings_path.write_text(json.dumps({**expected, "other": "private"}), encoding="utf-8")

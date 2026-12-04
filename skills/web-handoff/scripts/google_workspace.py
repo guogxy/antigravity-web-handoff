@@ -1,4 +1,4 @@
-"""Google user OAuth and the three Workspace operations used by iOS Handoff."""
+"""Google user OAuth and the three Workspace operations used by Web Handoff."""
 import base64
 import hashlib
 import json
@@ -53,7 +53,7 @@ def request(url, *, token=None, data=None, form=False, plain=False):
 
 
 def config_path():
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "ios-ai-handoff" / "google.json"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "web-handoff" / "google.json"
 
 
 def load_config():
@@ -111,7 +111,7 @@ def setup(client_file, inbox, folder, mode):
             self.send_response(200 if valid else 400)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b"Return to iOS Handoff." if valid else b"Unexpected request.")
+            self.wfile.write(b"Return to Web Handoff." if valid else b"Unexpected request.")
 
     with HTTPServer(("127.0.0.1", 0), Callback) as server:
         redirect_uri = f"http://127.0.0.1:{server.server_port}/"

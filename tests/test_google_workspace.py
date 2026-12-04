@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/ios-handoff/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/web-handoff/scripts"))
 import google_workspace as google
 
 
@@ -52,6 +52,7 @@ class GoogleSetupTests(unittest.TestCase):
             self.assertEqual(result["folder_id"], "fixture")
             self.assertNotIn("refresh_token", result)
             self.assertEqual(google.load_config()["refresh_token"], "test-refresh")
+            self.assertEqual(google.config_path(), Path(tmp) / "web-handoff" / "google.json")
             self.assertEqual(google.config_path().stat().st_mode & 0o777, 0o600)
             self.assertEqual(redirects, [200])
 

@@ -309,7 +309,7 @@ def main():
         result = args.handler(Repository(args.repo), args)
         print(json.dumps(result, ensure_ascii=False))
     except (HandoffError, OSError, ValueError) as error:
-        print(f"ios-handoff: {error}", file=sys.stderr)
+        print(f"web-handoff: {error}", file=sys.stderr)
         return 2
     return 0
 

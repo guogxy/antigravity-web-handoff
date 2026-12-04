@@ -270,7 +270,7 @@ def main():
         result = args.handler(handoff.Repository(args.repo), args)
         print(json.dumps(result, ensure_ascii=False))
     except (handoff.HandoffError, OSError, ValueError) as error:
-        print(f"ios-handoff browser: {error}", file=sys.stderr)
+        print(f"web-handoff browser: {error}", file=sys.stderr)
         return 2
     return 0
 
