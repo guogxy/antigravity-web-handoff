@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "web-handoff-ui": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/run-server.sh",
+        "--plugin-root",
+        "${PLUGIN_ROOT}",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

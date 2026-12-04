@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Web Handoff Workbench</title>
+<style>
+:root {
+  --bg: var(--color-background-primary, #ffffff);
+  --bg-2: var(--color-background-secondary, #f8fafc);
+  --bg-3: var(--color-background-tertiary, #f1f5f9);
+  --text: var(--color-text-primary, #0f172a);
+  --text-2: var(--color-text-secondary, #475569);
+  --text-3: var(--color-text-tertiary, #64748b);
+  --border: var(--color-border-primary, #e2e8f0);
+  --info-bg: var(--color-background-info, #eff6ff);
+  --info-fg: var(--color-text-info, #1d4ed8);
+  --ok-bg: var(--color-background-success, #ecfdf5);
+  --ok-fg: var(--color-text-success, #047857);
+  --warn-bg: var(--color-background-warning, #fffbeb);
+  --warn-fg: var(--color-text-warning, #b45309);
+  --err-bg: var(--color-background-danger, #fef2f2);
+  --err-fg: var(--color-text-danger, #b91c1c);
+  --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--font);
+}
+.shell {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 14px 16px 28px;
+}
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #0f172a;
+  display: grid;
+  grid-template-columns: repeat(4, 4px);
+  grid-template-rows: repeat(2, 4px);
+  gap: 2px;
+  padding: 6px 4px;
+  border: 1px solid #38bdf8;
+}
+.brand-icon span { border-radius: 1px; display: block; }
+.brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.brand-sub { font-size: 11.5px; color: var(--text-3); }
+.top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.err { background: var(--err-bg); color: var(--err-fg); }
+.badge.info { background: var(--info-bg); color: var(--info-fg); }
+.badge.muted { background: var(--bg-3); color: var(--text-2); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.tab-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  font: 600 13px/1.4 var(--font);
+  padding: 8px 12px;
+  cursor: pointer;
+  margin-bottom: -1px;
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active { color: var(--info-fg); border-bottom-color: var(--info-fg); }
+
+button, select, input, textarea {
+  font: inherit;
+  color: var(--text);
+}
+.btn {
+  appearance: none;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.btn:hover:not(:disabled) { border-color: var(--info-fg); background: var(--bg-3); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.primary { background: var(--info-fg); border-color: var(--info-fg); color: #ffffff; }
+.btn.primary:hover:not(:disabled) { opacity: 0.9; background: var(--info-fg); }
+.btn.danger { color: var(--err-fg); }
+.btn.sm { padding: 3px 7px; font-size: 11.5px; }
+
+.callout {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+}
+.callout code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.callout-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+select, input[type="text"], textarea {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+textarea { width: 100%; resize: vertical; font-family: var(--font); }
+input[type="text"] { width: 100%; }
+
+.groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.group-card {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.group-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #0f172a;
+}
+.c-blue { background: #60a5fa; }
+.c-cyan { background: #22d3ee; }
+.c-green { background: #4ade80; }
+.c-yellow { background: #facc15; }
+.c-orange { background: #fb923c; }
+.c-pink { background: #f472b6; }
+.c-purple { background: #c084fc; }
+.c-red { background: #f87171; }
+.group-tabs {
+  min-height: 36px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.group-tab-item {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 0;
+}
+.group-actions { display: flex; gap: 5px; margin-top: auto; }
+.group-actions .btn { flex: 1; text-align: center; }
+
+.card {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.card h3 { margin: 0 0 8px; font-size: 13.5px; }
+.field { margin-bottom: 10px; }
+.field label { display: block; font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; }
+.row-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.slot-table { display: flex; flex-direction: column; gap: 6px; }
+.slot-row {
+  display: grid;
+  grid-template-columns: 62px 104px 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.slot-row.disabled { opacity: 0.55; }
+.slot-check { display: flex; align-items: center; gap: 6px; font-weight: 700; cursor: pointer; }
+
+.job-split {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 12px;
+}
+@media (max-width: 720px) {
+  .job-split { grid-template-columns: 1fr; }
+  .slot-row { grid-template-columns: 1fr; }
+}
+.job-list { display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow-y: auto; }
+.job-item {
+  text-align: left;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.job-item.active { border-color: var(--info-fg); background: var(--info-bg); }
+.job-id { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+.job-q { font-size: 12px; font-weight: 600; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+.target-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+}
+.target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mono { font-family: var(--mono); font-size: 11.5px; }
+pre.codebox {
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  overflow: auto;
+  max-height: 280px;
+  font: 12px/1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 6px 0 0;
+}
+
+.flow-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.flow-node {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--info-fg);
+  border-radius: 8px;
+  padding: 10px;
+}
+.flow-num { font-family: var(--mono); font-size: 11px; color: var(--info-fg); font-weight: 700; }
+.flow-title { font-weight: 700; font-size: 13px; margin: 3px 0 4px; }
+.flow-desc { font-size: 12px; color: var(--text-2); }
+
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  display: none;
+  z-index: 99;
+  max-width: 360px;
+}
+.toast.show { display: block; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <span class="c-blue"></span><span class="c-cyan"></span><span class="c-green"></span><span class="c-yellow"></span>
+        <span class="c-orange"></span><span class="c-pink"></span><span class="c-purple"></span><span class="c-red"></span>
+      </div>
+      <div>
+        <div class="brand-title">Web Handoff · Chrome 1–8 后台分组工作台</div>
+        <div class="brand-sub" id="subHeader">零抢焦点后台派单 · DOM 无损回收 · 候选补丁预检 · 原会话多轮追问</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="connPill" class="badge muted"><span class="dot"></span>检测中…</span>
+      <button class="btn" id="btnRefresh">刷新</button>
+    </div>
+  </div>
+
+  <div id="setupBanner"></div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="groups">1–8 分组</button>
+    <button class="tab-btn" data-tab="dispatch">后台拆题派单</button>
+    <button class="tab-btn" data-tab="jobs">作业与候选补丁</button>
+    <button class="tab-btn" data-tab="flow">整体流程</button>
+  </div>
+
+  <div id="viewRoot"></div>
+</div>
+<div id="toast" class="toast"></div>
+<script type="module">
+/* __APP_BUNDLE__ */
+</script>
+</body>
+</html>

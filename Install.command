@@ -46,6 +46,16 @@ stage="$(mktemp -d "$config_dir/.$plugin_name.XXXXXX")"
 bundle="$stage/$plugin_name"
 mkdir -p "$bundle/skills"
 cp "$source_dir/plugin.json" "$source_dir/LICENSE" "$bundle/"
+if [[ -f "$source_dir/mcp_config.json" ]]; then
+  cp "$source_dir/mcp_config.json" "$bundle/"
+fi
+if [[ -d "$source_dir/mcp" ]]; then
+  cp -R "$source_dir/mcp" "$bundle/"
+  chmod +x "$bundle/mcp/run-server.sh"
+fi
+if [[ -d "$source_dir/assets" ]]; then
+  cp -R "$source_dir/assets" "$bundle/"
+fi
 cp -R "$source_dir/skills/$skill_name" "$bundle/skills/"
 chmod +x "$bundle/skills/$skill_name/scripts/chrome_native_host.py"
 

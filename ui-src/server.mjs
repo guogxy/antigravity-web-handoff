@@ -1,0 +1,610 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+
+const execFileAsync = promisify(execFile);
+
+const APP_URI = "ui://web-handoff/workbench.html";
+const MIME_TYPE = "text/html;profile=mcp-app";
+
+function parseArgs(argv) {
+  const out = { pluginRoot: path.resolve(path.dirname(new URL(import.meta.url).pathname), ".."), dataDir: null };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--plugin-root" && argv[i + 1]) out.pluginRoot = path.resolve(argv[++i]);
+    else if (argv[i] === "--data-dir" && argv[i + 1]) out.dataDir = path.resolve(argv[++i]);
+  }
+  if (!out.dataDir) {
+    out.dataDir = path.join(os.homedir(), ".config", "web-handoff", "ui-data");
+  }
+  return out;
+}
+
+const CONFIG = parseArgs(process.argv.slice(2));
+const SCRIPT_PATH = path.join(CONFIG.pluginRoot, "skills", "web-handoff", "scripts", "browser_handoff.py");
+const EXT_DIR = path.join(CONFIG.pluginRoot, "skills", "web-handoff", "chrome-extension");
+const HTML_PATH = process.env.WEB_HANDOFF_APP_HTML || path.join(CONFIG.pluginRoot, "mcp", "app.html");
+const STATE_FILE = path.join(CONFIG.dataDir, "workbench-state.json");
+
+function findPython() {
+  for (const candidate of ["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3"]) {
+    if (candidate === "python3" || fs.existsSync(candidate)) return candidate;
+  }
+  return "python3";
+}
+const PYTHON = findPython();
+
+function loadUiState() {
+  try {
+    const raw = fs.readFileSync(STATE_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      return {
+        selectedRepo: typeof parsed.selectedRepo === "string" ? parsed.selectedRepo : "",
+        recentRepos: Array.isArray(parsed.recentRepos) ? parsed.recentRepos.filter((x) => typeof x === "string") : [],
+      };
+    }
+  } catch (_) {}
+  return { selectedRepo: "", recentRepos: [] };
+}
+
+function saveUiState(state) {
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + "\n", "utf8");
+  } catch (_) {}
+}
+
+function rememberRepo(repoPath) {
+  if (!repoPath || typeof repoPath !== "string") return loadUiState();
+  const clean = path.resolve(repoPath.trim());
+  const st = loadUiState();
+  st.selectedRepo = clean;
+  st.recentRepos = [clean, ...st.recentRepos.filter((r) => r !== clean)].slice(0, 8);
+  saveUiState(st);
+  return st;
+}
+
+async function runCli(args, timeoutMs = 120000) {
+  try {
+    const { stdout, stderr } = await execFileAsync(PYTHON, [SCRIPT_PATH, ...args], {
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+    });
+    let json = null;
+    if (stdout && stdout.trim()) {
+      try {
+        json = JSON.parse(stdout);
+      } catch (_) {}
+    }
+    return { exitCode: 0, json, stdout, stderr };
+  } catch (err) {
+    const stdout = err && err.stdout ? String(err.stdout) : "";
+    const stderr = err && err.stderr ? String(err.stderr) : (err && err.message ? err.message : String(err));
+    let json = null;
+    if (stdout.trim()) {
+      try {
+        json = JSON.parse(stdout);
+      } catch (_) {}
+    }
+    return { exitCode: typeof err.code === "number" ? err.code : 2, json, stdout, stderr };
+  }
+}
+
+async function resolveGitCommonDir(repoPath) {
+  if (!repoPath || !fs.existsSync(repoPath)) return null;
+  try {
+    const { stdout: top } = await execFileAsync("git", ["-C", repoPath, "rev-parse", "--show-toplevel"], { timeout: 5000 });
+    const root = top.trim();
+    const { stdout: common } = await execFileAsync("git", ["-C", root, "rev-parse", "--git-common-dir"], { timeout: 5000 });
+    return { root, commonDir: path.resolve(root, common.trim()) };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function listRepoJobs(repoPath) {
+  const gitInfo = await resolveGitCommonDir(repoPath);
+  if (!gitInfo) return { validRepo: false, repoRoot: repoPath || "", jobs: [] };
+  const jobs = [];
+  const candidatesDirs = [
+    path.join(gitInfo.commonDir, "ios-handoff", "browser-jobs"),
+    path.join(gitInfo.commonDir, "ios-handoff", "jobs"),
+  ];
+  for (const dir of candidatesDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir)) {
+      const statePath = path.join(dir, entry, "browser.json");
+      if (!fs.existsSync(statePath)) continue;
+      try {
+        const data = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        const stat = fs.statSync(statePath);
+        const targetsSummary = {};
+        for (const [tName, slot] of Object.entries(data.targets || {})) {
+          const latestReply = slot.latest_reply || null;
+          targetsSummary[tName] = {
+            browser: slot.browser,
+            group: slot.group || null,
+            service: slot.service,
+            transport: slot.transport || null,
+            identity: slot.identity || null,
+            status: slot.status,
+            receipt: slot.receipt || "",
+            chat_url: slot.chat_url || null,
+            tab_id: slot.tab_id ?? null,
+            latest_round: slot.latest_round || 1,
+            rounds_count: (slot.rounds || []).length + 1,
+            subtask_role: slot.subtask && slot.subtask.role ? slot.subtask.role : null,
+            subtask_question: slot.subtask && slot.subtask.question ? slot.subtask.question : null,
+            reply_status: latestReply ? latestReply.status : null,
+            reply_round: latestReply ? latestReply.round : null,
+            reply_path: latestReply ? latestReply.path : null,
+            candidate_count: latestReply ? latestReply.candidate_count || 0 : 0,
+            candidates: latestReply && Array.isArray(latestReply.candidates) ? latestReply.candidates : [],
+          };
+        }
+        jobs.push({
+          job_id: data.job_id || entry,
+          base_sha: (data.base_sha || "").slice(0, 12),
+          question: data.question || "",
+          created_at: data.created_at || "",
+          updated_ms: stat.mtimeMs,
+          targets: targetsSummary,
+          verifications: Array.isArray(data.verifications) ? data.verifications.slice(-5) : [],
+        });
+      } catch (_) {}
+    }
+  }
+  jobs.sort((a, b) => b.updated_ms - a.updated_ms);
+  return { validRepo: true, repoRoot: gitInfo.root, jobs: jobs.slice(0, 25) };
+}
+
+async function buildDashboard(requestedRepo, focusJobId, initialTab) {
+  const uiState = requestedRepo ? rememberRepo(requestedRepo) : loadUiState();
+  const defaultDemo = path.join(os.homedir(), ".gemini", "antigravity", "scratch", "web-handoff-live-demo");
+  let activeRepo = uiState.selectedRepo;
+  if (!activeRepo && fs.existsSync(defaultDemo)) {
+    activeRepo = defaultDemo;
+  }
+
+  const [chromeRes, defaultsRes, repoJobs] = await Promise.all([
+    runCli(["chrome-status"], 10000),
+    runCli(["defaults"], 8000),
+    listRepoJobs(activeRepo),
+  ]);
+
+  const chromeStatus = chromeRes.json || {
+    connected: false,
+    bridge_count: 0,
+    groups: {},
+    extension_dir: EXT_DIR,
+    manifest_installed: false,
+  };
+  const defaults = (defaultsRes.json && defaultsRes.json.targets) || [];
+
+  return {
+    generated_at: new Date().toISOString(),
+    plugin_root: CONFIG.pluginRoot,
+    extension_dir: chromeStatus.extension_dir || EXT_DIR,
+    chrome: chromeStatus,
+    defaults,
+    selected_repo: repoJobs.validRepo ? repoJobs.repoRoot : activeRepo,
+    repo_valid: repoJobs.validRepo,
+    recent_repos: uiState.recentRepos,
+    jobs: repoJobs.jobs,
+    focus_job_id: focusJobId || (repoJobs.jobs[0] ? repoJobs.jobs[0].job_id : null),
+    initial_tab: initialTab || "groups",
+  };
+}
+
+function safeReadFile(filePath, allowedRoot) {
+  if (!filePath || typeof filePath !== "string") return null;
+  const resolved = path.resolve(filePath);
+  if (allowedRoot) {
+    const base = path.resolve(allowedRoot);
+    if (!resolved.startsWith(base + path.sep) && resolved !== base) return null;
+  }
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+  const raw = fs.readFileSync(resolved, "utf8");
+  return raw.length > 250000 ? raw.slice(0, 250000) + "\n\n... [truncated]" : raw;
+}
+
+const server = new Server(
+  { name: "antigravity-web-handoff-ui", version: "1.3.0" },
+  { capabilities: { tools: {}, resources: {} } }
+);
+
+server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+  resources: [
+    {
+      uri: APP_URI,
+      name: "Web Handoff Workbench",
+      description: "Graphical Chrome 1-8 Tab Group controller, multi-target subtask dispatcher, and closed-loop job inspector.",
+      mimeType: MIME_TYPE,
+      _meta: { ui: { prefersBorder: false } },
+    },
+  ],
+}));
+
+server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+  if (req.params.uri !== APP_URI) {
+    throw new Error(`Unknown resource URI: ${req.params.uri}`);
+  }
+  const html = fs.readFileSync(HTML_PATH, "utf8");
+  return {
+    contents: [
+      {
+        uri: APP_URI,
+        mimeType: MIME_TYPE,
+        text: html,
+        _meta: { ui: { prefersBorder: false } },
+      },
+    ],
+  };
+});
+
+const APP_ONLY_META = { ui: { visibility: ["app"] } };
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [
+    {
+      name: "open_workbench",
+      title: "Web Handoff",
+      description:
+        "Open the interactive Web Handoff graphical workbench for Chrome 1-8 numbered Tab Groups, silent background dispatching, Markdown reply & candidate patch inspection, and local verification.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string", description: "Optional Git repository directory to inspect." },
+          job_id: { type: "string", description: "Optional job ID to focus in the UI." },
+          tab: {
+            type: "string",
+            enum: ["groups", "dispatch", "jobs", "flow"],
+            description: "Initial workbench tab to display.",
+          },
+        },
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [
+            { type: "aux_pane", title: "Web Handoff" },
+            { type: "global", title: "Web Handoff" },
+          ],
+        },
+      },
+    },
+    {
+      name: "app_get_dashboard",
+      title: "Refresh Web Handoff Dashboard",
+      description: "App-only: read live Chrome 1-8 Tab Groups status, defaults, and Git repo jobs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+        },
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_chrome_setup",
+      title: "Register Chrome Native Host",
+      description: "App-only: install/update the Chrome Native Messaging host manifest.",
+      inputSchema: { type: "object", properties: {} },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_groups_action",
+      title: "Manage Chrome Tab Groups 1-8",
+      description: "App-only: init, focus, collapse, or close numbered Chrome Tab Groups 1-8.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["list", "init", "focus", "collapse", "collapse_all", "close"] },
+          groups: { type: "string" },
+          group: { type: "string" },
+          service: { type: "string", enum: ["gemini", "chatgpt", "grok"] },
+          expand: { type: "boolean" },
+        },
+        required: ["op"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_save_defaults",
+      title: "Save Default Targets",
+      description: "App-only: save or clear default browser targets.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          targets: { type: "array", items: { type: "string" } },
+          clear: { type: "boolean" },
+        },
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_dispatch",
+      title: "Dispatch Background Tasks",
+      description: "App-only: send a question or split subtasks to Chrome Tab Groups 1-8 silently.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          question: { type: "string" },
+          subtasks: { type: "object" },
+          targets: { type: "array", items: { type: "string" } },
+          collect: { type: "boolean" },
+          wait: { type: "number" },
+          expand_groups: { type: "boolean" },
+        },
+        required: ["repo_path"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_collect",
+      title: "Collect Background Replies",
+      description: "App-only: collect completed Markdown replies and extract candidate patches for a job.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+          target: { type: "string" },
+          wait: { type: "number" },
+        },
+        required: ["repo_path", "job_id"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_read_reply",
+      title: "Read Reply & Candidate Patch Contents",
+      description: "App-only: load full Markdown reply and candidate patch snippets stored inside the repo's .git/ios-handoff.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          reply_path: { type: "string" },
+          candidate_paths: { type: "array", items: { type: "string" } },
+        },
+        required: ["repo_path"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_followup",
+      title: "Send In-Thread Follow-Up",
+      description: "App-only: send Round 2+ follow-up into the same background Chrome tab.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+          target: { type: "string" },
+          question: { type: "string" },
+          collect: { type: "boolean" },
+          wait: { type: "number" },
+        },
+        required: ["repo_path", "job_id", "target", "question"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_reconcile",
+      title: "Reconcile Uncertain Delivery",
+      description: "App-only: check background tab to reconcile an uncertain send.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+          target: { type: "string" },
+          mark_not_sent: { type: "boolean" },
+        },
+        required: ["repo_path", "job_id", "target"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_verify",
+      title: "Run Local Verification Command",
+      description: "App-only: run a local build/test command via browser_handoff.py verify.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+          target: { type: "string" },
+          cmd_args: { type: "array", items: { type: "string" } },
+          auto_followup: { type: "boolean" },
+          collect: { type: "boolean" },
+        },
+        required: ["repo_path", "job_id", "cmd_args"],
+      },
+      _meta: APP_ONLY_META,
+    },
+  ],
+}));
+
+server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  const name = req.params.name;
+  const args = req.params.arguments || {};
+
+  if (name === "open_workbench" || name === "app_get_dashboard") {
+    const dash = await buildDashboard(args.repo_path, args.job_id, args.tab);
+    const activeGroups = Object.values(dash.chrome.groups || {}).filter((g) => g.exists).length;
+    const summary = dash.chrome.connected
+      ? `Web Handoff 后台扩展已连接（活跃分组 ${activeGroups}/8，当前仓库作业 ${dash.jobs.length} 个）。`
+      : `Web Handoff 图形面板已打开。Chrome 后台扩展尚未连接，请在 chrome://extensions 加载 ${dash.extension_dir}。`;
+    return {
+      content: [{ type: "text", text: summary }],
+      structuredContent: dash,
+    };
+  }
+
+  if (name === "app_chrome_setup") {
+    const res = await runCli(["chrome-setup"], 15000);
+    return {
+      content: [{ type: "text", text: res.exitCode === 0 ? "Chrome Native Messaging host registered." : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_groups_action") {
+    const cliArgs = ["chrome-groups"];
+    if (args.op === "init") {
+      cliArgs.push("--init", String(args.groups || "1-4"));
+      if (args.service) cliArgs.push("--service", String(args.service));
+      if (args.expand) cliArgs.push("--expand");
+    } else if (args.op === "focus") {
+      cliArgs.push("--focus", String(args.group || "1"));
+    } else if (args.op === "collapse") {
+      cliArgs.push("--collapse", String(args.groups || args.group || "1"));
+    } else if (args.op === "collapse_all") {
+      cliArgs.push("--collapse-all");
+    } else if (args.op === "close") {
+      cliArgs.push("--close", String(args.group || "1"));
+    } else {
+      cliArgs.push("--list");
+    }
+    const res = await runCli(cliArgs, 60000);
+    return {
+      content: [{ type: "text", text: res.exitCode === 0 ? `Executed groups op: ${args.op}` : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_save_defaults") {
+    const cliArgs = ["defaults"];
+    if (args.clear) {
+      cliArgs.push("--clear");
+    } else if (Array.isArray(args.targets) && args.targets.length) {
+      for (const t of args.targets) cliArgs.push("--target", String(t));
+    }
+    const res = await runCli(cliArgs, 10000);
+    return {
+      content: [{ type: "text", text: res.exitCode === 0 ? "Defaults updated." : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_dispatch") {
+    rememberRepo(args.repo_path);
+    const cliArgs = ["send", "--repo", String(args.repo_path), "--current-accounts"];
+    let tmpTasks = null;
+    try {
+      if (args.subtasks && typeof args.subtasks === "object" && Object.keys(args.subtasks).length > 0) {
+        tmpTasks = path.join(os.tmpdir(), `web-handoff-ui-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+        fs.writeFileSync(
+          tmpTasks,
+          JSON.stringify({ question: args.question || "", subtasks: args.subtasks }, null, 2),
+          "utf8"
+        );
+        cliArgs.push("--tasks-file", tmpTasks);
+      } else {
+        if (args.question) cliArgs.push("--question", String(args.question));
+        if (Array.isArray(args.targets)) {
+          for (const t of args.targets) cliArgs.push("--target", String(t));
+        }
+      }
+      if (args.expand_groups) cliArgs.push("--expand-groups");
+      if (args.collect) {
+        cliArgs.push("--collect", "--wait", String(args.wait || 120));
+      }
+      const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000);
+      return {
+        content: [{ type: "text", text: res.json ? `Job ${res.json.job_id}` : res.stderr }],
+        structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+      };
+    } finally {
+      if (tmpTasks) {
+        try { fs.unlinkSync(tmpTasks); } catch (_) {}
+      }
+    }
+  }
+
+  if (name === "app_collect") {
+    const cliArgs = ["collect", "--repo", String(args.repo_path), "--job-id", String(args.job_id), "--wait", String(args.wait || 0)];
+    if (args.target) cliArgs.push("--target", String(args.target));
+    const res = await runCli(cliArgs, (Number(args.wait || 0) + 60) * 1000);
+    return {
+      content: [{ type: "text", text: res.json ? `Collect finished (all_collected=${res.json.all_collected})` : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_read_reply") {
+    const gitInfo = await resolveGitCommonDir(args.repo_path);
+    const allowedRoot = gitInfo ? path.join(gitInfo.commonDir, "ios-handoff") : null;
+    const replyText = allowedRoot ? safeReadFile(args.reply_path, allowedRoot) : null;
+    const candidateContents = {};
+    if (allowedRoot && Array.isArray(args.candidate_paths)) {
+      for (const p of args.candidate_paths.slice(0, 12)) {
+        const txt = safeReadFile(p, allowedRoot);
+        if (txt !== null) candidateContents[p] = txt;
+      }
+    }
+    return {
+      content: [{ type: "text", text: replyText ? `Loaded reply (${replyText.length} chars)` : "Reply file not found." }],
+      structuredContent: { ok: replyText !== null, reply_markdown: replyText || "", candidates: candidateContents },
+    };
+  }
+
+  if (name === "app_followup") {
+    const cliArgs = [
+      "followup",
+      "--repo", String(args.repo_path),
+      "--job-id", String(args.job_id),
+      "--target", String(args.target),
+      "--question", String(args.question),
+    ];
+    if (args.collect) cliArgs.push("--collect", "--wait", String(args.wait || 120));
+    const res = await runCli(cliArgs, (Number(args.wait || 120) + 60) * 1000);
+    return {
+      content: [{ type: "text", text: res.json ? `Follow-up Round ${res.json.round}: ${res.json.status}` : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_reconcile") {
+    const cliArgs = ["reconcile", "--repo", String(args.repo_path), "--job-id", String(args.job_id), "--target", String(args.target)];
+    if (args.mark_not_sent) cliArgs.push("--mark-not-sent");
+    const res = await runCli(cliArgs, 45000);
+    return {
+      content: [{ type: "text", text: res.json ? `Reconcile: ${res.json.reconcile_outcome}` : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_verify") {
+    const cmdArgs = Array.isArray(args.cmd_args) ? args.cmd_args.map(String).filter(Boolean) : [];
+    const cliArgs = ["verify", "--repo", String(args.repo_path), "--job-id", String(args.job_id)];
+    if (args.target) cliArgs.push("--target", String(args.target));
+    if (args.auto_followup) cliArgs.push("--auto-followup");
+    if (args.collect) cliArgs.push("--collect", "--wait", "120");
+    cliArgs.push("--", ...cmdArgs);
+    const res = await runCli(cliArgs, 240000);
+    return {
+      content: [{ type: "text", text: res.json ? `Verify passed=${res.json.verification.passed}` : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
+});
+
+const transport = new StdioServerTransport();
+await server.connect(transport);
