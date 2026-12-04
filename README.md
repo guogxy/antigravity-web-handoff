@@ -18,6 +18,18 @@ agy plugin install https://github.com/guogxy/antigravity-ios-workflow
 
 每单记录 Issue、基准提交和两家的状态。插件可以共用一次邮件派单，也可以用 Grok 的签名 Webhook。收件按任务编号和完整 Git SHA 匹配。插件支持已有 Gmail/Drive 工具或自行授权的 Google Desktop OAuth。执行脚本需要 Git 和 Python 3.9 或更新版本。安装不会代替第三方账号授权。[首次设置和触发提示词](skills/ios-handoff/SETUP.md)
 
+### 本地网页即时派单（1.1 测试版）
+
+在本分支的目录或测试包里双击 **Install.command**，然后在 Antigravity 打开本地 Git 项目。每个浏览器里可以分别绑定一个 Gemini、ChatGPT 和 Grok 账号。首次可输入：
+
+> /ios-handoff 网页绑定。把 Safari 里的 Gemini 和 Chrome 里的 ChatGPT 绑定到各自当前登录的账号。
+
+> /ios-handoff 网页试派，问题是“Swift actor 的可重入性会怎样影响图片缓存？”目标是 Safari 的 Gemini 和 Chrome 的 ChatGPT。
+
+> /ios-handoff 把刚才试派的问题立即发给这两个目标。
+
+选择网页模式后无需 Gmail、Drive 或 GitHub Issue。派单记录保存在项目的 Git 私有目录。Antigravity 内置浏览器需要独立的侧栏浏览器后端；Safari 和外部 Chrome 使用各自已授权的本机浏览器工具。原型按站点和可用工具选择直接发送或复制后手动发送。Grok 个人网页使用手动发送，已有 Grok Automation 可走原版签名 Webhook。公开 v1.0.0 安装包只含云端流程。[账号绑定、浏览器要求及回执](skills/ios-handoff/WEB.md)
+
 | 文件 | 用途 |
 | --- | --- |
 | [index.html](index.html) | 可切换中文、英文和日文的指南 |

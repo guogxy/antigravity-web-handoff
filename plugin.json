@@ -2,12 +2,13 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-ios-workflow",
   "displayName": "iOS Handoff",
-  "version": "1.0.0",
-  "description": "Prepare Gemini and Grok briefs for an iOS issue and collect the findings in Antigravity.",
+  "version": "1.1.0-beta.1",
+  "description": "Dispatch a question to selected browser accounts or send an iOS issue through the Gemini and Grok cloud workflow.",
   "repository": "https://github.com/guogxy/antigravity-ios-workflow",
   "homepage": "https://guogxy.github.io/antigravity-ios-workflow/",
   "license": "MIT",
   "suggestedPrompts": [
-    "用 /ios-handoff 准备这个 iOS Issue 的 Gemini 和 Grok 任务简报。"
+    "用 /ios-handoff 准备这个 iOS Issue 的 Gemini 和 Grok 任务简报。",
+    "/ios-handoff 网页试派。预览发给 Safari 的 Gemini 和 Chrome 的 ChatGPT 的问题，列出目标账号。"
   ]
 }

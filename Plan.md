@@ -1,0 +1,3 @@
+# Local browser handoff prototype
+
+Add a user-invoked browser mode to the existing Antigravity skill. A delivery addresses one service, one local browser and one expected account identity. Three browser environments can hold up to nine such destinations. Dispatch uses existing logged-in UI sessions, with separate accounting for each destination. Keep the public-service UI actions within the available backend and provider rules. A local clipboard handoff supports user-controlled submission as well. Record delivery only from observable evidence or the user's confirmation. Preserve the existing v1 email and webhook flows. Validate state, retries and target separation without transmitting a real prompt.
