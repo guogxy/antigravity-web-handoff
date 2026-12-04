@@ -153,12 +153,14 @@ async function listRepoJobs(repoPath) {
             candidates: latestReply && Array.isArray(latestReply.candidates) ? latestReply.candidates : [],
           };
         }
+        const summaryFile = path.join(dir, entry, "summary.md");
         jobs.push({
           job_id: data.job_id || entry,
           base_sha: (data.base_sha || "").slice(0, 12),
           question: data.question || "",
           created_at: data.created_at || "",
           updated_ms: stat.mtimeMs,
+          summary_path: fs.existsSync(summaryFile) ? summaryFile : null,
           targets: targetsSummary,
           verifications: Array.isArray(data.verifications) ? data.verifications.slice(-5) : [],
         });
@@ -344,6 +346,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           repo_path: { type: "string" },
           question: { type: "string" },
           subtasks: { type: "object" },
+          shared_context_files: { type: "array", items: { type: "string" } },
+          include_git_diff: { type: "boolean" },
+          concise: { type: "boolean" },
           targets: { type: "array", items: { type: "string" } },
           collect: { type: "boolean" },
           wait: { type: "number" },
@@ -506,11 +511,32 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const cliArgs = ["send", "--repo", String(args.repo_path), "--current-accounts"];
     let tmpTasks = null;
     try {
-      if (args.subtasks && typeof args.subtasks === "object" && Object.keys(args.subtasks).length > 0) {
+      const hasSubtasks = args.subtasks && typeof args.subtasks === "object" && Object.keys(args.subtasks).length > 0;
+      const sharedFiles = Array.isArray(args.shared_context_files)
+        ? args.shared_context_files.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      if (hasSubtasks || sharedFiles.length > 0 || args.include_git_diff) {
+        const mapped = {};
+        const targetsList = Array.isArray(args.targets) ? args.targets : Object.keys(args.subtasks || {});
+        for (const t of targetsList) {
+          const baseSpec = hasSubtasks && args.subtasks[t] ? args.subtasks[t] : { question: args.question || "" };
+          const obj = typeof baseSpec === "string" ? { question: baseSpec } : { ...baseSpec };
+          if (args.include_git_diff) obj.include_git_diff = true;
+          mapped[t] = obj;
+        }
         tmpTasks = path.join(os.tmpdir(), `web-handoff-ui-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
         fs.writeFileSync(
           tmpTasks,
-          JSON.stringify({ question: args.question || "", subtasks: args.subtasks }, null, 2),
+          JSON.stringify(
+            {
+              question: args.question || "",
+              concise: args.concise !== false,
+              shared_context_files: sharedFiles.length ? sharedFiles : undefined,
+              subtasks: mapped,
+            },
+            null,
+            2
+          ),
           "utf8"
         );
         cliArgs.push("--tasks-file", tmpTasks);
@@ -524,6 +550,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       if (args.collect) {
         cliArgs.push("--collect", "--wait", String(args.wait || 120));
       }
+      cliArgs.push("--compact");
       const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000);
       return {
         content: [{ type: "text", text: res.json ? `Job ${res.json.job_id}` : res.stderr }],

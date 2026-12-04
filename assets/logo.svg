@@ -1,12 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
-  <rect x="14" y="14" width="100" height="100" rx="22" fill="#0F172A" stroke="#38BDF8" stroke-width="4"/>
-  <rect x="26" y="28" width="16" height="16" rx="4" fill="#60A5FA"/>
-  <rect x="46" y="28" width="16" height="16" rx="4" fill="#22D3EE"/>
-  <rect x="66" y="28" width="16" height="16" rx="4" fill="#4ADE80"/>
-  <rect x="86" y="28" width="16" height="16" rx="4" fill="#FACC15"/>
-  <rect x="26" y="50" width="16" height="16" rx="4" fill="#FB923C"/>
-  <rect x="46" y="50" width="16" height="16" rx="4" fill="#F472B6"/>
-  <rect x="66" y="50" width="16" height="16" rx="4" fill="#C084FC"/>
-  <rect x="86" y="50" width="16" height="16" rx="4" fill="#F87171"/>
-  <path d="M30 84H84M72 74L86 84L72 94" stroke="#F8FAFC" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bg" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#C084FC" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="30" y1="88" x2="96" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="100" height="100" rx="26" fill="url(#bg)"/>
+  <rect x="15.5" y="15.5" width="97" height="97" rx="24.5" stroke="url(#ring)" stroke-width="3"/>
+  <rect x="28" y="31" width="15" height="15" rx="4.5" fill="#3B82F6"/>
+  <rect x="47" y="31" width="15" height="15" rx="4.5" fill="#06B6D4"/>
+  <rect x="66" y="31" width="15" height="15" rx="4.5" fill="#10B981"/>
+  <rect x="85" y="31" width="15" height="15" rx="4.5" fill="#F59E0B"/>
+  <rect x="28" y="50" width="15" height="15" rx="4.5" fill="#F97316"/>
+  <rect x="47" y="50" width="15" height="15" rx="4.5" fill="#EC4899"/>
+  <rect x="66" y="50" width="15" height="15" rx="4.5" fill="#8B5CF6"/>
+  <rect x="85" y="50" width="15" height="15" rx="4.5" fill="#EF4444"/>
+  <rect x="28" y="76" width="72" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M40 87H84M75 79.5L85 87L75 94.5" stroke="url(#arrow)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

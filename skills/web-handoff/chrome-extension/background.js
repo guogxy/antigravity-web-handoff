@@ -292,12 +292,45 @@ async function handleSend(req) {
   await saveSlotStatus(groupNum, { jobId, target, service, status: "sending" });
   const win = await getTargetWindow();
 
+  async function findReusableBlankTab(temporaryChat) {
+    if (temporaryChat) return null;
+    const grp = await findGroupByNumber(groupNum, win.id);
+    if (!grp) return null;
+    const tabsInGroup = await chrome.tabs.query({ groupId: grp.id });
+    for (const candidate of tabsInGroup.reverse()) {
+      if (serviceFromUrl(candidate.url) !== service) continue;
+      if (isApprovedConversationUrl(service, candidate.url)) continue;
+      try {
+        const probe = await runInTab(
+          candidate.id,
+          (svc) => {
+            const d = globalThis.__webHandoffDriver;
+            if (!d) return null;
+            const composer = d.findComposer(svc, document);
+            const turns = d.findTurns(svc, document);
+            return {
+              hasComposer: Boolean(composer),
+              blank: composer ? d.isComposerBlank(svc, composer) : false,
+              emptyHistory: turns.length === 0,
+            };
+          },
+          [service]
+        );
+        if (probe && probe.hasComposer && probe.blank && probe.emptyHistory) {
+          return candidate;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async function prepareFreshTab(temporaryChat) {
     let url = SERVICE_URLS[service];
     if (service === "chatgpt" && temporaryChat) {
       url = "https://chatgpt.com/?temporary-chat=true";
     }
-    const tab = await createBackgroundTabInGroup(url, groupNum, win.id, collapseGroup);
+    const reused = await findReusableBlankTab(temporaryChat);
+    const tab = reused || (await createBackgroundTabInGroup(url, groupNum, win.id, collapseGroup));
 
     // Wait for composer + signed-in account in the background tab.
     const deadline = Date.now() + 20000;

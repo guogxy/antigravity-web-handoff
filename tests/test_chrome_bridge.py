@@ -257,6 +257,25 @@ class ChromeBackgroundBridgeTests(unittest.TestCase):
             self.assertTrue(fu["all_sent"])
             self.assertTrue(fu["all_collected"])
             self.assertEqual(fu["round"], 2)
+
+            # Verify --compact mode & summary.md digest save context tokens!
+            compact_send = self.cli(
+                "send",
+                "--repo", str(self.repo),
+                "--subtask", "3/gemini=并发检查三",
+                "--subtask", "4/chatgpt=并发检查四",
+                "--current-accounts",
+                "--collect",
+                "--wait", "6",
+                "--compact",
+            )
+            self.assertTrue(compact_send["all_sent"])
+            self.assertTrue(compact_send["all_collected"])
+            self.assertTrue(Path(compact_send["summary_path"]).is_file())
+            self.assertNotIn("prompt", json.dumps(compact_send))
+            digest_res = self.cli("digest", "--repo", str(self.repo), "--job-id", compact_send["job_id"], "--print-markdown")
+            self.assertIn("Web Handoff Digest", digest_res["markdown"])
+            self.assertIn("chrome/4/chatgpt", digest_res["markdown"])
         finally:
             try:
                 os.close(ext_to_host_w)
@@ -348,6 +367,38 @@ console.log('NODE_DOM_DRIVER_OK');
         res = subprocess.run(["node", "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertIn("NODE_DOM_DRIVER_OK", res.stdout)
+
+    def test_line_range_slicing_auto_subtasks_and_concise_contract(self):
+        big = self.repo / "service.swift"
+        big.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 51)) + "\n", encoding="utf-8")
+        subprocess.check_call(["git", "-C", str(self.repo), "add", "service.swift"], env=self.env)
+        subprocess.check_call(["git", "-C", str(self.repo), "commit", "--quiet", "-m", "add service"], env=self.env)
+        # Uncommitted edit to test include_git_diff
+        (self.repo / "cache.swift").write_text("let count = 99\n", encoding="utf-8")
+
+        tasks = self.root / "auto-tasks.json"
+        tasks.write_text(
+            json.dumps({
+                "question": "并行审查 service.swift 与未提交改动",
+                "shared_context_files": ["service.swift:10-15"],
+                "auto_subtasks": [
+                    {"service": "gemini", "role": "切片审查", "question": "检查第 10-15 行"},
+                    {"service": "chatgpt", "role": "Diff 审查", "question": "检查未提交改动", "include_git_diff": True},
+                ],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        planned = self.cli("start", "--repo", str(self.repo), "--tasks-file", str(tasks), "--current-accounts")
+        self.assertIn("chrome/1/gemini", planned["targets"])
+        self.assertIn("chrome/2/chatgpt", planned["targets"])
+        p1 = planned["targets"]["chrome/1/gemini"]["prompt"]
+        self.assertIn("line_10 = 10", p1)
+        self.assertIn("line_15 = 15", p1)
+        self.assertNotIn("line_1 = 1", p1)
+        self.assertNotIn("line_20 = 20", p1)
+        self.assertIn("Output format: skip greetings", p1)
+        p2 = planned["targets"]["chrome/2/chatgpt"]["prompt"]
+        self.assertIn("+let count = 99", p2)
 
 
 if __name__ == "__main__":

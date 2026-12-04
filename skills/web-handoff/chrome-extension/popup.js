@@ -18,13 +18,15 @@ function render(data) {
 
   if (!data || !data.groups) {
     badge.className = "badge off";
-    badge.textContent = "未响应";
+    badge.innerHTML = '<span class="dot"></span>未响应';
     errBox.textContent = (data && data.error) || "无法读取扩展状态";
     return;
   }
 
   badge.className = data.connected ? "badge ok" : "badge off";
-  badge.textContent = data.connected ? "已连 Antigravity" : "未连本地宿主";
+  badge.innerHTML = data.connected
+    ? '<span class="dot"></span>已连 Antigravity'
+    : '<span class="dot"></span>未连本地宿主';
   errBox.textContent = !data.connected && data.last_error ? "宿主状态: " + data.last_error : "";
 
   grid.innerHTML = "";
@@ -32,22 +34,24 @@ function render(data) {
     const key = String(i);
     const info = data.groups[key];
     const card = document.createElement("div");
-    card.className = "slot";
+    card.className = "slot" + (info.exists ? "" : " empty");
+    card.style.setProperty("--gc", `var(--g${key})`);
+    card.style.setProperty("--gc-bg", `var(--g${key}-bg)`);
 
     const services = Array.from(new Set((info.tabs || []).map((t) => t.service).filter(Boolean)));
     const taskState = info.last_task && info.last_task.status ? STATUS_LABELS[info.last_task.status] || info.last_task.status : "";
     const statusText = info.exists
-      ? `${info.tab_count} 标签${services.length ? " · " + services.join("/") : ""}`
+      ? `${info.tab_count} 页${services.length ? " · " + services.join(" / ") : ""}`
       : "未创建";
 
     card.innerHTML = `
       <div class="slot-top">
-        <span class="pill c-${info.color}">${key}</span>
-        <span class="meta">${taskState || (info.collapsed ? "已折叠" : info.exists ? "已展开" : "空闲")}</span>
+        <span class="num">${key}</span>
+        <span class="state">${taskState || (info.collapsed ? "已折叠" : info.exists ? "已展开" : "空闲")}</span>
       </div>
       <div class="meta" title="${statusText}">${statusText}</div>
       <div class="actions">
-        <button data-focus="${key}" ${info.exists ? "" : "disabled"}>切换</button>
+        <button data-focus="${key}" ${info.exists ? "" : "disabled"}>切入</button>
         <button data-collapse="${key}" ${info.exists ? "" : "disabled"}>折叠</button>
       </div>
     `;

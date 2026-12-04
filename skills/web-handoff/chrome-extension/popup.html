@@ -5,123 +5,125 @@
   <title>Web Handoff 1-8 分组</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
+      --bg: #0c1017;
+      --surface: #131924;
+      --surface-2: #1a2230;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --text-2: #94a3b8;
+      --text-3: #64748b;
+      --g1: #3b82f6; --g1-bg: rgba(59, 130, 246, 0.16);
+      --g2: #06b6d4; --g2-bg: rgba(6, 182, 212, 0.16);
+      --g3: #10b981; --g3-bg: rgba(16, 185, 129, 0.16);
+      --g4: #f59e0b; --g4-bg: rgba(245, 158, 11, 0.18);
+      --g5: #f97316; --g5-bg: rgba(249, 115, 22, 0.17);
+      --g6: #ec4899; --g6-bg: rgba(236, 72, 153, 0.16);
+      --g7: #8b5cf6; --g7-bg: rgba(139, 92, 246, 0.17);
+      --g8: #ef4444; --g8-bg: rgba(239, 68, 68, 0.16);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 12px;
-      width: 340px;
+      padding: 13px;
+      width: 368px;
       background: var(--bg);
       color: var(--text);
-      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    .header {
+    .top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
+      margin-bottom: 11px;
     }
-    .title { font-weight: 700; font-size: 14px; }
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .emblem {
+      width: 26px; height: 26px; border-radius: 7px;
+      background: linear-gradient(135deg, #1e293b, #090d16);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      display: grid; grid-template-columns: repeat(4, 3.5px); grid-template-rows: repeat(2, 3.5px);
+      place-content: center; gap: 2px;
+    }
+    .emblem span { border-radius: 1px; }
+    .title { font-weight: 700; font-size: 13.5px; letter-spacing: -0.01em; }
     .badge {
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-weight: 600;
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 600;
     }
-    .badge.ok { background: #064e3b; color: #6ee7b7; }
-    .badge.off { background: #7f1d1d; color: #fca5a5; }
+    .badge.ok { background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.28); }
+    .badge.off { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.28); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .toolbar {
-      display: flex;
-      gap: 6px;
-      margin-bottom: 10px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 11px;
     }
     button {
-      background: var(--card);
+      background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 8px;
-      font-size: 11.5px;
-      cursor: pointer;
-    }
-    button:hover { border-color: #60a5fa; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 8px;
-    }
-    .slot {
-      background: var(--card);
-      border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 8px;
+      padding: 6px 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    button:hover:not(:disabled) { border-color: rgba(96, 165, 250, 0.6); background: var(--surface-2); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      border-color: rgba(99, 102, 241, 0.5);
+      color: #fff;
+    }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .slot {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 9px 8px 12px;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
     }
-    .slot-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    .slot::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3.5px;
+      background: var(--gc);
     }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      font-weight: 700;
-      font-size: 12px;
-      color: #0f172a;
+    .slot.empty { opacity: 0.72; }
+    .slot-top { display: flex; align-items: center; justify-content: space-between; }
+    .num {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 21px; height: 21px; border-radius: 6px;
+      font-weight: 800; font-size: 11.5px;
+      background: var(--gc-bg); color: var(--gc);
     }
-    .c-blue { background: #60a5fa; }
-    .c-cyan { background: #22d3ee; }
-    .c-green { background: #4ade80; }
-    .c-yellow { background: #facc15; }
-    .c-orange { background: #fb923c; }
-    .c-pink { background: #f472b6; }
-    .c-purple { background: #c084fc; }
-    .c-red { background: #f87171; }
+    .state { font-size: 10.5px; font-weight: 600; color: var(--text-2); }
     .meta {
-      font-size: 11px;
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      font-size: 11px; color: var(--text-2);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .actions {
-      display: flex;
-      gap: 4px;
-      margin-top: 2px;
-    }
-    .actions button {
-      flex: 1;
-      padding: 3px 4px;
-      font-size: 11px;
-    }
-    .err {
-      margin-top: 8px;
-      font-size: 11px;
-      color: #fca5a5;
-      word-break: break-all;
-    }
+    .actions { display: flex; gap: 5px; margin-top: 2px; }
+    .actions button { flex: 1; padding: 3.5px 4px; font-size: 11px; border-radius: 6px; }
+    .err { margin-top: 8px; font-size: 11px; color: #fca5a5; word-break: break-all; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="title">Web Handoff · 分组 1–8</div>
-    <span id="connBadge" class="badge off">连接中...</span>
+  <div class="top">
+    <div class="brand">
+      <div class="emblem">
+        <span style="background:var(--g1)"></span><span style="background:var(--g2)"></span><span style="background:var(--g3)"></span><span style="background:var(--g4)"></span>
+        <span style="background:var(--g5)"></span><span style="background:var(--g6)"></span><span style="background:var(--g7)"></span><span style="background:var(--g8)"></span>
+      </div>
+      <div class="title">Web Handoff · 1–8 组</div>
+    </div>
+    <span id="connBadge" class="badge off"><span class="dot"></span>连接中</span>
   </div>
   <div class="toolbar">
-    <button id="btnInit4">建 1–4 组</button>
+    <button id="btnInit4" class="primary">建 1–4 组</button>
     <button id="btnInit8">建 1–8 组</button>
-    <button id="btnCollapse">全部折叠</button>
+    <button id="btnCollapse">全折叠</button>
     <button id="btnReconnect">重连</button>
   </div>
   <div id="grid" class="grid"></div>

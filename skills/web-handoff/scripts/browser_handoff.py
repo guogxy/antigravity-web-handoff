@@ -2,6 +2,7 @@
 """Plan, send, collect, follow up, and verify browser handoffs locally (with background Chrome 1-8 Tab Groups)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -197,7 +198,76 @@ def target_details(target, identity):
     return info
 
 
-def normalize_subtask_entry(repo, target, entry):
+DEFAULT_MAX_CONTEXT_CHARS = 16000
+CONCISE_CONTRACT = (
+    "Output format: skip greetings and filler; answer concisely with bullet findings "
+    "and complete fenced code or unified diff blocks."
+)
+LINE_RANGE_SUFFIX = re.compile(r"^(.*):([1-9][0-9]*)(?:-([1-9][0-9]*))?$")
+
+
+def slice_repo_file(root, raw_spec, remaining_chars):
+    spec = raw_spec.strip()
+    start_line = None
+    end_line = None
+    match = LINE_RANGE_SUFFIX.fullmatch(spec)
+    rel = spec
+    if match and not (root / spec).is_file():
+        rel = match.group(1)
+        start_line = int(match.group(2))
+        end_line = int(match.group(3)) if match.group(3) else start_line
+        if end_line < start_line:
+            raise handoff.HandoffError(f"Invalid line range in context file: {spec}")
+
+    candidate = (root / rel).resolve()
+    try:
+        clean_rel = str(candidate.relative_to(root))
+    except ValueError:
+        raise handoff.HandoffError(f"Context file must stay inside repository: {rel}") from None
+    if not candidate.is_file():
+        raise handoff.HandoffError(f"Context file not found: {clean_rel}")
+
+    raw_text = candidate.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    label = clean_rel
+    if start_line is not None:
+        lines = raw_text.splitlines()
+        selected = lines[start_line - 1 : end_line]
+        body = "\n".join(selected)
+        label = f"{clean_rel}:{start_line}-{end_line}"
+    else:
+        body = raw_text
+
+    if remaining_chars is not None and len(body) > remaining_chars:
+        if remaining_chars <= 80:
+            body = ""
+        else:
+            body = body[: remaining_chars - 32].rstrip() + "\n... [truncated to context budget]"
+    return label, body
+
+
+def allocate_free_groups(count):
+    preferred = list(GROUP_NUMBERS)
+    try:
+        st = chrome_bridge.bridge_status()
+        groups = st.get("groups") or {}
+        if st.get("connected") and groups:
+            def score(g):
+                info = groups.get(g) or {}
+                last_status = (info.get("last_task") or {}).get("status")
+                if last_status in ("sending", "generating"):
+                    return (3, int(g))
+                if not info.get("exists"):
+                    return (0, int(g))
+                if last_status in (None, "collected", "not-sent"):
+                    return (1, int(g))
+                return (2, int(g))
+            preferred = sorted(GROUP_NUMBERS, key=score)
+    except OSError:
+        pass
+    return preferred[:count]
+
+
+def normalize_subtask_entry(repo, target, entry, default_concise=True):
     norm_target = normalize_target(target)
     if norm_target not in TARGETS:
         raise handoff.HandoffError(f"Unsupported browser target in subtask: {target}")
@@ -205,44 +275,61 @@ def normalize_subtask_entry(repo, target, entry):
         question = entry.replace("\r\n", "\n").strip()
         if not question:
             raise handoff.HandoffError(f"Subtask for {norm_target} must have a nonempty question")
-        return norm_target, {"question": question}
+        res = {"question": question}
+        if default_concise:
+            res["concise"] = True
+        return norm_target, res
     if not isinstance(entry, dict):
         raise handoff.HandoffError(f"Subtask for {norm_target} must be a string or object")
     question = str(entry.get("question", "")).replace("\r\n", "\n").strip()
     if not question:
         raise handoff.HandoffError(f"Subtask for {norm_target} must include a nonempty 'question'")
     normalized = {"question": question}
+    if entry.get("concise", default_concise):
+        normalized["concise"] = True
     for key in ("role", "acceptance"):
         val = entry.get(key)
         if val is not None:
             text = str(val).replace("\r\n", "\n").strip()
             if text:
                 normalized[key] = text
+
+    budget = int(entry.get("max_context_chars") or DEFAULT_MAX_CONTEXT_CHARS)
+    remaining = max(500, budget)
+    excerpts = {}
+    validated = []
+
     files = entry.get("context_files")
     if files is not None:
         if not isinstance(files, list) or any(not isinstance(item, str) or not item.strip() for item in files):
             raise handoff.HandoffError(f"context_files for {norm_target} must be a list of relative paths")
         root = repo.root.resolve()
-        validated = []
-        excerpts = {}
-        inline = bool(entry.get("inline_files"))
+        # Default to inlining sliced files locally so Antigravity spends 0 tokens reading source bodies.
+        inline = bool(entry.get("inline_files", True))
         for raw_rel in files:
-            rel = raw_rel.strip()
-            candidate = (root / rel).resolve()
-            try:
-                clean_rel = str(candidate.relative_to(root))
-            except ValueError:
-                raise handoff.HandoffError(f"Context file must stay inside repository: {rel}") from None
-            if not candidate.is_file():
-                raise handoff.HandoffError(f"Context file not found: {clean_rel}")
-            validated.append(clean_rel)
-            if inline:
-                content = candidate.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-                excerpts[clean_rel] = content
-        if validated:
-            normalized["context_files"] = validated
-        if excerpts:
-            normalized["excerpts"] = excerpts
+            label, content = slice_repo_file(root, raw_rel, remaining if inline else None)
+            validated.append(label)
+            if inline and content:
+                excerpts[label] = content
+                remaining = max(0, remaining - len(content))
+
+    if entry.get("include_git_diff") and remaining > 120:
+        diff_proc = subprocess.run(
+            ["git", "-C", str(repo.root), "diff", "HEAD"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        diff_text = (diff_proc.stdout or "").replace("\r\n", "\n").strip()
+        if diff_text:
+            if len(diff_text) > remaining:
+                diff_text = diff_text[: remaining - 32].rstrip() + "\n... [diff truncated]"
+            excerpts["git diff HEAD"] = diff_text
+
+    if validated:
+        normalized["context_files"] = validated
+    if excerpts:
+        normalized["excerpts"] = excerpts
     return norm_target, normalized
 
 
@@ -256,11 +343,33 @@ def parse_subtasks(repo, args):
             raise handoff.HandoffError("Tasks file must contain a JSON object")
         if isinstance(data.get("question"), str) and data["question"].strip():
             overall_question = data["question"].replace("\r\n", "\n").strip()
+        default_concise = bool(data.get("concise", True))
+        shared_files = data.get("shared_context_files") if isinstance(data.get("shared_context_files"), list) else None
+
         raw_map = data.get("subtasks") or data.get("tasks")
+        auto_list = data.get("auto_subtasks")
+        if isinstance(auto_list, list) and auto_list:
+            if len(auto_list) > 8:
+                raise handoff.HandoffError("auto_subtasks supports at most 8 parallel Chrome Tab Groups (1-8).")
+            chosen_groups = allocate_free_groups(len(auto_list))
+            raw_map = dict(raw_map or {})
+            for idx, item in enumerate(auto_list):
+                if not isinstance(item, dict):
+                    raise handoff.HandoffError("Each entry in auto_subtasks must be an object.")
+                svc = str(item.get("service") or "gemini").lower()
+                if svc not in ORIGINS:
+                    raise handoff.HandoffError(f"Unsupported service in auto_subtasks: {svc}")
+                grp = str(item.get("group") or chosen_groups[idx])
+                raw_map[f"chrome/{grp}/{svc}"] = item
+
         if not isinstance(raw_map, dict) or not raw_map:
-            raise handoff.HandoffError("Tasks file must provide a nonempty 'subtasks' object")
+            raise handoff.HandoffError("Tasks file must provide a nonempty 'subtasks' or 'auto_subtasks' definition")
         for target, spec in raw_map.items():
-            norm_target, normalized_spec = normalize_subtask_entry(repo, target, spec)
+            if isinstance(spec, dict) and shared_files:
+                merged = dict(spec)
+                merged["context_files"] = list(dict.fromkeys([*shared_files, *(spec.get("context_files") or [])]))
+                spec = merged
+            norm_target, normalized_spec = normalize_subtask_entry(repo, target, spec, default_concise=default_concise)
             subtasks[norm_target] = normalized_spec
 
     cli_subtasks = getattr(args, "subtask", None) or []
@@ -268,7 +377,7 @@ def parse_subtasks(repo, args):
         if "=" not in item:
             raise handoff.HandoffError("Use TARGET=QUESTION format for --subtask, e.g. chrome/1/gemini=...")
         target, text = item.split("=", 1)
-        norm_target, normalized_spec = normalize_subtask_entry(repo, target, text)
+        norm_target, normalized_spec = normalize_subtask_entry(repo, target, text, default_concise=True)
         subtasks[norm_target] = normalized_spec
 
     return overall_question, subtasks
@@ -287,6 +396,8 @@ def render_subtask_body(subtask):
         parts.append("\n\n".join(blocks))
     if subtask.get("acceptance"):
         parts.append(f"Acceptance Criteria:\n{subtask['acceptance']}")
+    if subtask.get("concise"):
+        parts.append(CONCISE_CONTRACT)
     return "\n\n".join(parts)
 
 
@@ -400,7 +511,9 @@ def resolve_question_and_targets(repo, args, allow_empty_targets=False):
     return question, combined_targets, subtasks
 
 
-def start(repo, args, current_accounts=False):
+def start(repo, args, current_accounts=None):
+    if current_accounts is None:
+        current_accounts = bool(getattr(args, "current_accounts", False))
     question, targets, subtasks = resolve_question_and_targets(repo, args)
     base_sha = repo.head()
     if subtasks:
@@ -963,6 +1076,99 @@ def extract_candidates(repo, job_dir, target, round_num, markdown):
     return manifest_path, candidates
 
 
+def extract_tldr(markdown, max_chars=220):
+    stripped = FENCE_PATTERN.sub("", markdown or "")
+    lines = [ln.strip().lstrip("#>-* ").strip() for ln in stripped.splitlines() if ln.strip()]
+    joined = " | ".join(lines[:2])
+    if len(joined) > max_chars:
+        joined = joined[: max_chars - 1].rstrip() + "…"
+    return joined or "(code-only reply)"
+
+
+def write_job_summary(repo, job_id):
+    """Build a tiny deterministic summary.md locally so Antigravity reads ~300 tokens instead of raw essays."""
+    job_dir = job_directory(repo, job_id)
+    summary_path = job_dir / "summary.md"
+    with planned_job(repo, job_id) as (job, _path, state):
+        head_sha = repo.head()
+        lines = [
+            f"# Web Handoff Digest: `{job_id}`",
+            f"- Base SHA: `{job['base_sha'][:12]}` (current HEAD: `{head_sha[:12]}`{' — CHANGED' if head_sha != job['base_sha'] else ''})",
+            f"- Goal: {job['question'].splitlines()[0][:180]}",
+            "",
+            "| Target | Group | Send | Round | Reply | Applicable Diffs |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        detail_sections = []
+        applicable_patches = []
+        for target, slot in state["targets"].items():
+            latest = slot.get("latest_reply") or {}
+            cands = latest.get("candidates") or []
+            clean_diffs = [c for c in cands if (c.get("git_apply_check") or {}).get("applicable")]
+            for c in clean_diffs:
+                applicable_patches.append({"target": target, "path": c["saved_path"], "hint": c.get("target_path_hint")})
+            diff_cell = f"{len(clean_diffs)}/{len(cands)} clean" if cands else "0"
+            lines.append(
+                f"| `{target}` | {slot.get('group') or '-'} | {slot.get('status')} | R{slot.get('latest_round') or 1} | {latest.get('status') or 'pending'} | {diff_cell} |"
+            )
+            if latest.get("path") and Path(latest["path"]).is_file():
+                raw_md = Path(latest["path"]).read_text(encoding="utf-8", errors="replace")
+                tldr = extract_tldr(raw_md)
+                sec = [f"### `{target}` (R{latest.get('round', 1)})", f"- TL;DR: {tldr}", f"- Reply: `{latest['path']}`"]
+                for c in cands:
+                    chk = c.get("git_apply_check")
+                    chk_txt = f" — `git apply`: {'PASS' if chk['applicable'] else 'CONFLICT'}" if chk else ""
+                    hint_txt = f" ({c['target_path_hint']})" if c.get("target_path_hint") else ""
+                    sec.append(f"- Candidate #{c['index']} [{c['kind']}/{c['language']}]{hint_txt}{chk_txt}: `{c['saved_path']}`")
+                detail_sections.append("\n".join(sec))
+
+        if detail_sections:
+            lines.append("")
+            lines.extend(detail_sections)
+        handoff.atomic_write(summary_path, "\n".join(lines).rstrip() + "\n")
+    return summary_path, applicable_patches
+
+
+def compact_result(repo, result):
+    """Strip bulky prompt text and redundant metadata to save Antigravity context tokens."""
+    job_id = result.get("job_id")
+    summary_path, applicable_patches = write_job_summary(repo, job_id)
+    compact = {
+        "job_id": job_id,
+        "summary_path": str(summary_path),
+        "applicable_patches": applicable_patches,
+    }
+    for flag in ("all_sent", "all_collected"):
+        if flag in result:
+            compact[flag] = result[flag]
+    targets_out = {}
+    with planned_job(repo, job_id) as (_job, _path, state):
+        for target, slot in state["targets"].items():
+            latest = slot.get("latest_reply") or {}
+            targets_out[target] = {
+                "group": slot.get("group"),
+                "status": slot.get("status"),
+                "round": slot.get("latest_round") or 1,
+                "reply_status": latest.get("status") or ((result.get("collected") or result.get("targets") or {}).get(target) or {}).get("status"),
+                "reply_path": latest.get("path"),
+                "candidate_count": latest.get("candidate_count", 0),
+            }
+    compact["targets"] = targets_out
+    return compact
+
+
+def digest(repo, args):
+    summary_path, applicable_patches = write_job_summary(repo, args.job_id)
+    out = {
+        "job_id": args.job_id,
+        "summary_path": str(summary_path),
+        "applicable_patches": applicable_patches,
+    }
+    if getattr(args, "print_markdown", False):
+        out["markdown"] = summary_path.read_text(encoding="utf-8")
+    return out
+
+
 def store_collected_reply(repo, job_id, target, round_num, markdown, reply_format, receipt, chat_url=None, tab_id=None, group=None):
     target = normalize_target(target)
     clean_md = markdown.replace("\r\n", "\n").strip()
@@ -1004,7 +1210,9 @@ def store_collected_reply(repo, job_id, target, round_num, markdown, reply_forma
         if group is not None:
             slot["group"] = group
         handoff.save_job(state_path, state)
-        return reply_record, job_view(job, state)
+        view = job_view(job, state)
+    write_job_summary(repo, job_id)
+    return reply_record, view
 
 
 def target_active_round(slot):
@@ -1043,8 +1251,54 @@ def collect(repo, args):
 
     deadline = time.monotonic() + wait_seconds
     results = {}
+    poll_interval = 1.5
+
+    def apply_probe_outcome(target, probe_slot, probe):
+        if probe.get("chat_url") or probe.get("tab_id") is not None:
+            with planned_job(repo, args.job_id) as (_job, state_path, state):
+                slot = selected_target(state, target)
+                changed = False
+                if probe.get("chat_url") and slot.get("chat_url") != probe["chat_url"]:
+                    slot["chat_url"] = probe["chat_url"]
+                    changed = True
+                if probe.get("tab_id") is not None and slot.get("tab_id") != probe["tab_id"]:
+                    slot["tab_id"] = probe["tab_id"]
+                    changed = True
+                if changed:
+                    handoff.save_job(state_path, state)
+
+        if probe["outcome"] == "collected":
+            record_entry, _ = store_collected_reply(
+                repo,
+                args.job_id,
+                target,
+                probe_slot["round"],
+                probe["markdown"],
+                probe["format"],
+                probe["receipt"],
+                chat_url=probe.get("chat_url"),
+                tab_id=probe.get("tab_id"),
+                group=probe.get("group"),
+            )
+            results[target] = record_entry
+            return False
+        if probe["outcome"] == "generating":
+            results[target] = {
+                "round": probe_slot["round"],
+                "status": "generating",
+                "detail": probe.get("detail", "Reply is still generating."),
+            }
+            return True
+        results[target] = {
+            "round": probe_slot["round"],
+            "status": probe["outcome"],
+            "detail": probe.get("detail", "Collection failed."),
+        }
+        return False
+
     while True:
-        pending_poll = []
+        bg_batch = []
+        ax_batch = []
         for target in targets:
             with planned_job(repo, args.job_id) as (_job, _state_path, state):
                 slot = selected_target(state, target)
@@ -1071,61 +1325,35 @@ def collect(repo, args):
                     "tab_id": slot.get("tab_id"),
                     "group": slot.get("group"),
                 }
-
             if transport == "chrome-bg":
-                probe = chrome_bg_collect(probe_slot)
+                bg_batch.append((target, probe_slot))
             else:
-                with native_ui_lock() as lock_fd:
-                    probe = native_collect(probe_slot, lock_fd)
+                ax_batch.append((target, probe_slot))
 
-            if probe.get("chat_url") or probe.get("tab_id") is not None:
-                with planned_job(repo, args.job_id) as (_job, state_path, state):
-                    slot = selected_target(state, target)
-                    changed = False
-                    if probe.get("chat_url") and slot.get("chat_url") != probe["chat_url"]:
-                        slot["chat_url"] = probe["chat_url"]
-                        changed = True
-                    if probe.get("tab_id") is not None and slot.get("tab_id") != probe["tab_id"]:
-                        slot["tab_id"] = probe["tab_id"]
-                        changed = True
-                    if changed:
-                        handoff.save_job(state_path, state)
+        pending_poll = []
+        if bg_batch:
+            # Probe all background Chrome Tab Groups concurrently!
+            with ThreadPoolExecutor(max_workers=min(8, len(bg_batch))) as pool:
+                futures = [(t, ps, pool.submit(chrome_bg_collect, ps)) for t, ps in bg_batch]
+                for target, probe_slot, fut in futures:
+                    if apply_probe_outcome(target, probe_slot, fut.result()):
+                        pending_poll.append(target)
 
-            if probe["outcome"] == "collected":
-                record_entry, _ = store_collected_reply(
-                    repo,
-                    args.job_id,
-                    target,
-                    probe_slot["round"],
-                    probe["markdown"],
-                    probe["format"],
-                    probe["receipt"],
-                    chat_url=probe.get("chat_url"),
-                    tab_id=probe.get("tab_id"),
-                    group=probe.get("group"),
-                )
-                results[target] = record_entry
-            elif probe["outcome"] == "generating":
-                results[target] = {
-                    "round": probe_slot["round"],
-                    "status": "generating",
-                    "detail": probe.get("detail", "Reply is still generating."),
-                }
+        for target, probe_slot in ax_batch:
+            with native_ui_lock() as lock_fd:
+                probe = native_collect(probe_slot, lock_fd)
+            if apply_probe_outcome(target, probe_slot, probe):
                 pending_poll.append(target)
-            else:
-                results[target] = {
-                    "round": probe_slot["round"],
-                    "status": probe["outcome"],
-                    "detail": probe.get("detail", "Collection failed."),
-                }
 
         if not pending_poll or time.monotonic() >= deadline:
             break
-        sleep_for = min(2.0, max(0.2, deadline - time.monotonic()))
+        sleep_for = min(poll_interval, max(0.2, deadline - time.monotonic()))
         time.sleep(sleep_for)
+        poll_interval = min(4.0, poll_interval + 0.5)
 
+    summary_path, _ = write_job_summary(repo, args.job_id)
     all_collected = bool(results) and all(item.get("status") == "collected" for item in results.values())
-    return {"job_id": args.job_id, "targets": results, "all_collected": all_collected}
+    return {"job_id": args.job_id, "targets": results, "all_collected": all_collected, "summary_path": str(summary_path)}
 
 
 def import_reply(repo, args):
@@ -1472,14 +1700,56 @@ def send(repo, args):
     transport_pref = getattr(args, "transport", "auto")
     collapse_group = not getattr(args, "expand_groups", False)
     outcomes = {}
+
+    bg_targets = []
+    ax_targets = []
     for target in requested:
-        job_target = argparse.Namespace(job_id=job_id, target=target)
         transport = choose_transport(target, slot=planned["targets"].get(target), requested=transport_pref)
         if transport == "chrome-bg":
+            bg_targets.append(target)
+        else:
+            ax_targets.append(target)
+
+    def send_bg_one(target):
+        job_target = argparse.Namespace(job_id=job_id, target=target)
+        slot = claim(repo, job_target)
+        if slot["claimed"]:
+            slot["collapse_group"] = collapse_group
+            outcome, receipt = chrome_bg_send(slot)
+            record(
+                repo,
+                argparse.Namespace(
+                    job_id=job_id,
+                    target=target,
+                    claim_id=slot["claim_id"],
+                    outcome=outcome,
+                    receipt=receipt,
+                    chat_url=slot.get("_captured_chat_url"),
+                    tab_id=slot.get("_captured_tab_id"),
+                    group=slot.get("_captured_group"),
+                    transport="chrome-bg",
+                ),
+            )
+        else:
+            outcome = slot["status"]
+            receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
+        return target, {"status": outcome, "receipt": receipt, "attempt": slot["attempt"]}
+
+    # Dispatch all background Chrome Tab Group targets concurrently for maximum throughput!
+    if len(bg_targets) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(bg_targets))) as pool:
+            for target, entry in pool.map(send_bg_one, bg_targets):
+                outcomes[target] = entry
+    elif len(bg_targets) == 1:
+        target, entry = send_bg_one(bg_targets[0])
+        outcomes[target] = entry
+
+    for target in ax_targets:
+        job_target = argparse.Namespace(job_id=job_id, target=target)
+        with native_ui_lock() as lock_fd:
             slot = claim(repo, job_target)
             if slot["claimed"]:
-                slot["collapse_group"] = collapse_group
-                outcome, receipt = chrome_bg_send(slot)
+                outcome, receipt = native_send(slot, lock_fd)
                 record(
                     repo,
                     argparse.Namespace(
@@ -1489,39 +1759,18 @@ def send(repo, args):
                         outcome=outcome,
                         receipt=receipt,
                         chat_url=slot.get("_captured_chat_url"),
-                        tab_id=slot.get("_captured_tab_id"),
-                        group=slot.get("_captured_group"),
-                        transport="chrome-bg",
+                        transport="native-ax",
                     ),
                 )
             else:
                 outcome = slot["status"]
                 receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
-        else:
-            with native_ui_lock() as lock_fd:
-                slot = claim(repo, job_target)
-                if slot["claimed"]:
-                    outcome, receipt = native_send(slot, lock_fd)
-                    record(
-                        repo,
-                        argparse.Namespace(
-                            job_id=job_id,
-                            target=target,
-                            claim_id=slot["claim_id"],
-                            outcome=outcome,
-                            receipt=receipt,
-                            chat_url=slot.get("_captured_chat_url"),
-                            transport="native-ax",
-                        ),
-                    )
-                else:
-                    outcome = slot["status"]
-                    receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
         outcomes[target] = {"status": outcome, "receipt": receipt, "attempt": slot["attempt"]}
 
-    result = {"job_id": job_id, "targets": outcomes, "all_sent": all(item["status"] == "sent" for item in outcomes.values())}
+    ordered_outcomes = {t: outcomes[t] for t in requested if t in outcomes}
+    result = {"job_id": job_id, "targets": ordered_outcomes, "all_sent": all(item["status"] == "sent" for item in ordered_outcomes.values())}
     if getattr(args, "collect", False):
-        sent_targets = [t for t, item in outcomes.items() if item["status"] == "sent"]
+        sent_targets = [t for t, item in ordered_outcomes.items() if item["status"] == "sent"]
         if sent_targets:
             collected = collect(
                 repo,
@@ -1535,6 +1784,7 @@ def send(repo, args):
             )
             result["collected"] = collected["targets"]
             result["all_collected"] = collected["all_collected"] and result["all_sent"]
+            result["summary_path"] = collected.get("summary_path")
         else:
             result["collected"] = {}
             result["all_collected"] = False
@@ -1627,8 +1877,9 @@ def main():
         ("claim", claim, "Reserve the next dispatch attempt for a planned target"),
         ("record", record, "Record or reconcile the observed dispatch outcome"),
         ("copy", copy, "Copy a planned brief to the macOS clipboard"),
-        ("send", send, "Send a question or subtasks (prefers background Chrome Tab Groups 1-8 when connected)"),
-        ("collect", collect, "Collect completed Markdown replies and extract candidate patches"),
+        ("send", send, "Send a question or subtasks in parallel across Chrome Tab Groups 1-8"),
+        ("collect", collect, "Collect completed Markdown replies in parallel and build a compact summary.md"),
+        ("digest", digest, "Build or print the compact local summary.md digest for a job (saves Antigravity tokens)"),
         ("import-reply", import_reply, "Import a Markdown reply for a target and extract candidate patches"),
         ("followup", followup, "Send a follow-up question in the same browser conversation"),
         ("reconcile", reconcile, "Check tabs or recorded chat URL to reconcile an uncertain send"),
@@ -1639,8 +1890,16 @@ def main():
         command.set_defaults(handler=handler)
         command.add_argument("--repo", type=Path, default=Path.cwd(), help="Git checkout or worktree")
 
-        if name in ("plan", "status", "claim", "record", "copy", "collect", "import-reply", "followup", "reconcile", "verify"):
+        if name in ("plan", "status", "claim", "record", "copy", "collect", "digest", "import-reply", "followup", "reconcile", "verify"):
             command.add_argument("--job-id", required=True)
+
+        if name in ("send", "collect", "status"):
+            command.add_argument("--compact", action="store_true",
+                                 help="Return a minimal token-saving JSON summary pointing to summary.md")
+
+        if name == "digest":
+            command.add_argument("--print-markdown", action="store_true",
+                                 help="Include summary.md contents in JSON output")
 
         if name in ("send", "collect", "followup", "reconcile", "verify"):
             command.add_argument("--transport", choices=("auto", "chrome-bg", "native-ax"), default="auto",
@@ -1653,7 +1912,7 @@ def main():
                                  help="Assign a dedicated subtask question to a specific target (e.g. chrome/1/gemini=...)")
             command.add_argument("--tasks-file", type=Path,
                                  help="JSON file describing overall question and per-target subtasks")
-            if name in ("plan", "send"):
+            if name in ("start", "plan", "send"):
                 command.add_argument("--current-accounts", action="store_true",
                                      help="Use the signed-in accounts visible in the selected browsers for new targets")
         elif name == "collect":
@@ -1674,7 +1933,7 @@ def main():
                                  help="Wait timeout in seconds when collecting an auto-followup")
             command.add_argument("cmd", nargs=argparse.REMAINDER,
                                  help="Verification command and arguments after '--'")
-        elif name != "status":
+        elif name not in ("status", "digest"):
             allowed = SEND_TARGETS if name in ("followup", "reconcile") else TARGETS
             command.add_argument("--target", type=parse_target_choice(allowed), required=True)
 
@@ -1736,8 +1995,10 @@ def main():
             result = doctor(args.request_permission)
             print(json.dumps(result, ensure_ascii=False))
             return 0 if result["ready"] else 1
-        result = args.handler(handoff.Repository(args.repo), args)
-        print(json.dumps(result, ensure_ascii=False))
+        repo = handoff.Repository(args.repo)
+        result = args.handler(repo, args)
+        output = compact_result(repo, result) if getattr(args, "compact", False) else result
+        print(json.dumps(output, ensure_ascii=False))
         if args.command == "send":
             if not result["all_sent"]:
                 return 1
