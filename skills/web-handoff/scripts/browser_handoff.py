@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan and record iOS browser handoffs locally."""
+"""Plan, send, and record browser handoffs locally."""
 
 import argparse
 from contextlib import contextmanager
@@ -23,6 +23,9 @@ ORIGINS = {
     "grok": "https://grok.com",
 }
 TARGETS = tuple(f"{browser}/{service}" for browser in BROWSERS for service in ORIGINS)
+NATIVE_TARGETS = ("safari/gemini", "safari/chatgpt", "chrome/gemini", "chrome/chatgpt")
+NATIVE_SOURCE = Path(__file__).resolve().with_name("macos_browser.swift")
+NATIVE_CACHE = Path.home() / "Library" / "Caches" / "antigravity-web-handoff"
 WEB_JOB_ID = re.compile(r"web-[a-f0-9]{24}")
 
 
@@ -126,7 +129,7 @@ def bind(repo, args):
     return {"target": args.target, **target_details(args.target, identity)}
 
 
-def add_targets(repo, path, state, selected):
+def add_targets(repo, path, state, selected, current_accounts):
     targets = state["targets"]
     unplanned = [target for target in selected if target not in targets]
     if not unplanned:
@@ -134,21 +137,22 @@ def add_targets(repo, path, state, selected):
     with locked_bindings(repo) as bindings_path:
         bindings = read_bindings(bindings_path)["bindings"]
         missing = [target for target in unplanned if target not in bindings]
-        if missing:
+        if missing and not current_accounts:
             raise handoff.HandoffError("Bind identity labels for: " + ", ".join(missing))
         for target in unplanned:
-            targets[target] = {**target_details(target, bindings[target]), "status": "pending"}
+            identity = None if current_accounts else bindings[target]
+            targets[target] = {**target_details(target, identity), "status": "pending"}
         handoff.save_job(path, state)
 
 
-def save_plan(repo, job_id, selected, web_brief=None):
+def save_plan(repo, job_id, selected, web_brief=None, current_accounts=False):
     requested = list(dict.fromkeys(selected))
     with planned_job(repo, job_id, web_brief) as (job, path, state):
-        add_targets(repo, path, state, requested)
+        add_targets(repo, path, state, requested, current_accounts)
         return {**job_view(job, state), "requested_targets": requested}
 
 
-def start(repo, args):
+def start(repo, args, current_accounts=False):
     question = args.question if args.brief is None else args.brief.read_text(encoding="utf-8-sig")
     question = question.replace("\r\n", "\n").strip()
     if not question:
@@ -164,7 +168,7 @@ def start(repo, args):
         "created_at": handoff.timestamp(),
         "targets": {},
     }
-    return save_plan(repo, job_id, args.target, web_brief)
+    return save_plan(repo, job_id, args.target, web_brief, current_accounts)
 
 
 def plan(repo, args):
@@ -232,9 +236,141 @@ def copy(repo, args):
             "identity": view["identity"], "origin": view["origin"], "status": view["status"]}
 
 
+@contextmanager
+def native_ui_lock():
+    # Both browsers share one macOS foreground, including across unrelated repositories.
+    NATIVE_CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(NATIVE_CACHE / "foreground.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock.fileno()
+
+
+def invoke_native(request, lock_fd=None):
+    if sys.platform != "darwin":
+        raise OSError("External Safari and Chrome handoff requires a macOS host.")
+    if not NATIVE_SOURCE.is_file():
+        raise OSError("macOS browser helper is missing. Reinstall Web Handoff.")
+    if not Path("/usr/bin/swift").is_file():
+        raise OSError("Swift is unavailable. Install Xcode Command Line Tools on this Mac.")
+    return subprocess.run(
+        ["/usr/bin/swift", str(NATIVE_SOURCE)], input=json.dumps(request, ensure_ascii=False),
+        encoding="utf-8", errors="replace", capture_output=True, timeout=150,
+        # Keep the foreground lock held in the helper if this dispatcher is interrupted.
+        pass_fds=(lock_fd,) if lock_fd is not None else (),
+    )
+
+
+def doctor(request_permission=False):
+    try:
+        process = invoke_native({"action": "request-permission" if request_permission else "doctor"})
+        result = json.loads(process.stdout)
+    except OSError as error:
+        return {"ready": False, "outcome": "not-sent", "detail": str(error)}
+    except subprocess.TimeoutExpired:
+        return {"ready": False, "outcome": "not-sent", "detail": "The macOS browser preflight timed out."}
+    except ValueError:
+        result = None
+    if not isinstance(result, dict) or result.get("outcome") not in ("ready", "not-sent"):
+        return {"ready": False, "outcome": "not-sent",
+                "detail": "Swift returned no valid preflight. Verify Xcode Command Line Tools and reinstall Web Handoff."}
+    return {**result, "ready": process.returncode == 0 and result["outcome"] == "ready"}
+
+
+def native_send(slot, lock_fd):
+    request = {
+        "action": "send",
+        "target": slot["target"],
+        "expected_identity": slot["identity"],
+        "job_id": slot["job_id"],
+        "prompt": slot["prompt"],
+    }
+    try:
+        process = invoke_native(request, lock_fd)
+    except OSError as error:
+        return "not-sent", str(error)
+    except subprocess.TimeoutExpired:
+        return "uncertain", "Native browser helper timed out. Check the target chat before retrying."
+    try:
+        result = json.loads(process.stdout)
+    except ValueError:
+        result = None
+    if not isinstance(result, dict) or result.get("target") != slot["target"]:
+        return "uncertain", "No matching bridge receipt. Check the target chat before retrying."
+    outcome = result.get("outcome")
+    receipt = result.get("receipt") or result.get("detail")
+    if outcome not in ("sent", "not-sent", "uncertain") or not isinstance(receipt, str) or not receipt.strip():
+        return "uncertain", "Incomplete bridge receipt. Check the target chat before retrying."
+    if outcome == "sent":
+        if process.returncode or not result.get("receipt") or (slot["identity"] and result.get("identity") != slot["identity"]):
+            return "uncertain", "Bridge confirmation could not be matched. Check the target chat before retrying."
+    return outcome, receipt
+
+
+def default_targets(targets=None, clear=False):
+    """User-chosen destinations for a question that does not name any recipients."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = config / "web-handoff" / "browser-targets.json"
+    if clear:
+        path.unlink(missing_ok=True)
+        return []
+    if targets is not None:
+        selected = list(dict.fromkeys(targets))
+        if not selected or any(item not in NATIVE_TARGETS for item in selected):
+            raise handoff.HandoffError("Select at least one supported external browser target.")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handoff.save_job(path, {"current_account_targets": selected})
+        return selected
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    selected = data.get("current_account_targets") if isinstance(data, dict) else None
+    if not isinstance(selected, list) or any(item not in NATIVE_TARGETS for item in selected):
+        raise handoff.HandoffError("Invalid browser defaults. Set the destinations again.")
+    return list(dict.fromkeys(selected))
+
+
+def send(repo, args):
+    if not args.target:
+        if args.job_id:
+            raise handoff.HandoffError("Name the target(s) to resume for this job.")
+        args.target = default_targets()
+        if not args.target:
+            raise handoff.HandoffError("Name the browser targets or configure defaults first.")
+        args.current_accounts = True
+    if args.job_id:
+        planned = save_plan(repo, args.job_id, args.target, current_accounts=args.current_accounts)
+    else:
+        planned = start(repo, args, current_accounts=args.current_accounts)
+    job_id = planned["job_id"]
+    requested = planned["requested_targets"]
+    if not args.current_accounts and any(planned["targets"][target]["identity"] is None for target in requested):
+        raise handoff.HandoffError("This plan uses current signed-in accounts. Specify --current-accounts to send.")
+    outcomes = {}
+    for target in requested:
+        job_target = argparse.Namespace(job_id=job_id, target=target)
+        with native_ui_lock() as lock_fd:
+            slot = claim(repo, job_target)
+            if slot["claimed"]:
+                outcome, receipt = native_send(slot, lock_fd)
+                record(repo, argparse.Namespace(job_id=job_id, target=target, claim_id=slot["claim_id"],
+                                                outcome=outcome, receipt=receipt))
+            else:
+                outcome = slot["status"]
+                receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
+        outcomes[target] = {"status": outcome, "receipt": receipt, "attempt": slot["attempt"]}
+    return {"job_id": job_id, "targets": outcomes, "all_sent": all(item["status"] == "sent" for item in outcomes.values())}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("doctor", help="Check native browser permissions without opening a page or sending a question")
+    check.add_argument("--request-permission", action="store_true", help="Ask macOS to show its Accessibility consent prompt")
+    defaults = commands.add_parser("defaults", help="Show or change default destinations for questions on this Mac")
+    change = defaults.add_mutually_exclusive_group()
+    change.add_argument("--target", choices=NATIVE_TARGETS, action="append", help="Save the full set of default destinations")
+    change.add_argument("--clear", action="store_true", help="Clear saved browser defaults")
     descriptions = (
         ("bind", bind, "Save an expected account label for a browser and service"),
         ("start", start, "Create or resume a browser-only brief without a GitHub issue"),
@@ -243,21 +379,27 @@ def main():
         ("claim", claim, "Reserve the next dispatch attempt for a planned target"),
         ("record", record, "Record or reconcile the observed dispatch outcome"),
         ("copy", copy, "Copy a planned brief to the macOS clipboard"),
+        ("send", send, "Send a question through the Mac’s external Chrome or Safari browser"),
     )
     for name, handler, description in descriptions:
         command = commands.add_parser(name, help=description)
         command.set_defaults(handler=handler)
         command.add_argument("--repo", type=Path, default=Path.cwd(), help="Git checkout or worktree")
-        if name not in ("bind", "start"):
+        if name not in ("bind", "start", "send"):
             command.add_argument("--job-id", required=True)
-        if name in ("start", "plan"):
-            command.add_argument("--target", choices=TARGETS, action="append", required=True)
+        if name in ("start", "plan", "send"):
+            choices = NATIVE_TARGETS if name == "send" else TARGETS
+            command.add_argument("--target", choices=choices, action="append", required=name != "send")
         elif name != "status":
             command.add_argument("--target", choices=TARGETS, required=True)
-        if name == "start":
+        if name in ("start", "send"):
             brief = command.add_mutually_exclusive_group(required=True)
             brief.add_argument("--question")
             brief.add_argument("--brief", type=Path)
+            if name == "send":
+                brief.add_argument("--job-id", help="Resume this job with the specified destinations")
+                command.add_argument("--current-accounts", action="store_true",
+                                     help="Use the signed-in accounts visible in the selected browsers for new targets")
         if name == "bind":
             command.add_argument("--identity", required=True, help="Visible account label, without credentials")
         if name == "record":
@@ -267,8 +409,17 @@ def main():
 
     args = parser.parse_args()
     try:
+        if args.command == "defaults":
+            print(json.dumps({"targets": default_targets(args.target, args.clear)}))
+            return 0
+        if args.command == "doctor":
+            result = doctor(args.request_permission)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["ready"] else 1
         result = args.handler(handoff.Repository(args.repo), args)
         print(json.dumps(result, ensure_ascii=False))
+        if args.command == "send" and not result["all_sent"]:
+            return 1
     except (handoff.HandoffError, OSError, ValueError) as error:
         print(f"web-handoff browser: {error}", file=sys.stderr)
         return 2

@@ -4,25 +4,21 @@
 
 ## 安装
 
-[下载 Web Handoff 1.1.0-beta.1（macOS）](https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.1/Web-Handoff-macOS.zip)。解压整个 ZIP 后双击 **Install.command**。也可以用 Antigravity CLI 安装。
+[下载 Web Handoff 1.1.0-beta.2（macOS）](https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.2/Web-Handoff-macOS.zip)。解压整个 ZIP 后双击 **Install.command**。也可以用 Antigravity CLI 安装。
 
 ```sh
 agy plugin install https://github.com/guogxy/antigravity-web-handoff
 ```
 
-安装后，在 Antigravity 打开本地 Git 项目并新建对话，输入 `/web-handoff`。脚本需要 Git 和 Python 3.9 或更新版本。Web Handoff 使用独立的插件目录和命令，可与原版 `/ios-handoff` 一起安装。[安装包与发布说明](https://github.com/guogxy/antigravity-web-handoff/releases/tag/v1.1.0-beta.1)
+安装后，在 Antigravity 打开本地 Git 项目并新建对话，输入 `/web-handoff`。脚本需要 Git 和 Python 3.9 或更新版本。外部浏览器模式还需要 macOS、可用的 Swift 工具链，以及系统授予 Antigravity 运行环境的辅助功能权限。Web Handoff 使用独立的插件目录和命令，可与原版 `/ios-handoff` 一起安装。[安装包与发布说明](https://github.com/guogxy/antigravity-web-handoff/releases/tag/v1.1.0-beta.2)
 
 ## 派单
 
-在相应浏览器登录后，可以这样开始。
+在 Antigravity 打开一个 Git 项目，把问题和浏览器写在同一条命令里。
 
-> /web-handoff 绑定 Safari 的 Gemini 和 Chrome 的 ChatGPT，核对各自已登录的账号。
+> /web-handoff 把「Swift actor 为什么会在 await 期间重入？」发给 Safari 和 Chrome 里当前登录的 Gemini 和 ChatGPT。
 
-> /web-handoff 网页试派到这两个目标。问题是“Swift actor 的可重入性会怎样影响图片缓存？”
-
-> /web-handoff 把刚才试派的问题发给这两个目标。
-
-试派生成本地预览。正式派单后，各站可同时生成答复。Safari、Chrome 和 Antigravity 内置浏览器有不同的控制渠道，取决于当前宿主的授权。Grok 消费网页由用户手动提交。网页派单只需本地 Git 项目，可直接问问题或从已有作业继续。[浏览器、账号与发送操作](skills/web-handoff/WEB.md)
+选好常用账号后，可以把这四处设为本机默认目标，之后只需输入 `/web-handoff 你的问题`。也可以只点名一处，例如“发给 Safari 的 Gemini”。插件在 Mac 上逐个操作已登录的网页，按目标返回发送回执。收到问题后各站可以并行生成答案。使用“试派”可先预览。Grok 网页仍由用户手动提交。[操作手册与故障恢复](skills/web-handoff/WEB.md)
 
 ## 1.1.0-beta.1 实测
 

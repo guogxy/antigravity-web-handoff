@@ -1,3 +1,4 @@
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -6,9 +7,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "web-handoff" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import browser_handoff
+
+
 ISSUE = "https://github.com/example/ios-app/issues/17"
 QUESTION = "Which SwiftUI API handles this image?\n请附 Apple 文档链接。"
 ORIGINS = {
@@ -207,6 +213,112 @@ class BrowserHandoffCliTest(unittest.TestCase):
         self.assertEqual(resumed["job_id"], job_id)
         self.assertEqual(resumed["targets"][target]["status"], "sent")
         self.assertFalse(self.claim(job_id, target)["claimed"])
+
+
+    def send(self, targets, transport, current=True, job_id=None):
+        args = argparse.Namespace(repo=self.repo, target=targets, job_id=job_id, question=QUESTION,
+                                  brief=None, current_accounts=current)
+        repo = browser_handoff.handoff.Repository(self.repo)
+        with patch.object(browser_handoff, "NATIVE_CACHE", self.root / "cache"), \
+             patch.object(browser_handoff, "native_send", side_effect=transport):
+            return browser_handoff.send(repo, args)
+
+    def test_send_routes_only_selected_current_accounts_and_resumes_partial_delivery(self):
+        delivered = []
+
+        def transport(slot, lock_fd):
+            self.assertIsNone(slot["identity"])
+            self.assertGreaterEqual(lock_fd, 0)
+            self.assertIn("Target: " + slot["target"], slot["prompt"])
+            delivered.append(slot["target"])
+            if slot["target"] == "safari/gemini":
+                return "uncertain", "Lost sight of outgoing turn"
+            if slot["target"] == "safari/chatgpt" and delivered.count(slot["target"]) == 1:
+                return "not-sent", "Sign in to the selected account"
+            return "sent", "Visible outgoing turn matched"
+
+        targets = ["chrome/chatgpt", "safari/gemini", "safari/chatgpt", "chrome/chatgpt"]
+        result = self.send(targets, transport)
+        self.assertFalse(result["all_sent"])
+        self.assertEqual(delivered, targets[:3])
+        resumed = self.send(targets, transport, job_id=result["job_id"])
+        self.assertFalse(resumed["all_sent"])
+        self.assertEqual(delivered, targets[:3] + ["safari/chatgpt"])
+        self.assertEqual(resumed["targets"]["safari/chatgpt"]["attempt"], 2)
+        replay = self.send(["chrome/chatgpt"], transport)
+        self.assertTrue(replay["all_sent"])
+        self.assertEqual(len(delivered), 4)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_send_preserves_explicit_binding_and_requires_opt_in_for_current_account(self):
+        target = "chrome/chatgpt"
+        self.bind(target, "previously selected account")
+        planned = self.cli("start", "--question", QUESTION, "--target", target)
+        observed = []
+
+        def transport(slot, _lock_fd):
+            observed.append(slot["identity"])
+            return "not-sent", "Selected account is unavailable"
+
+        self.send([target], transport, job_id=planned["job_id"])
+        self.assertEqual(observed, ["previously selected account"])
+        implicit = self.send(["safari/chatgpt"], transport)
+        with self.assertRaisesRegex(browser_handoff.handoff.HandoffError, "--current-accounts"):
+            self.send(["safari/chatgpt"], transport, current=False, job_id=implicit["job_id"])
+        self.assertEqual(observed, ["previously selected account", None])
+        self.cli("send", "--question", QUESTION, "--target", "chrome/grok", invalid=True)
+
+    def test_user_defaults_are_opt_in_and_explicit_targets_replace_them(self):
+        calls = []
+        def transport(slot, _lock):
+            calls.append(slot["target"])
+            return "sent", "Verified outgoing turn"
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "config")}):
+            with self.assertRaises(browser_handoff.handoff.HandoffError):
+                self.send(None, transport)
+            expected = ["safari/chatgpt", "chrome/gemini"]
+            self.assertEqual(browser_handoff.default_targets(expected), expected)
+            first = self.send(["safari/gemini"], transport)
+            self.assertEqual(calls, ["safari/gemini"])
+            self.assertTrue(self.send(None, transport)["all_sent"])
+            self.assertEqual(calls[1:], expected)
+            with self.assertRaises(browser_handoff.handoff.HandoffError):
+                self.send(None, transport, job_id=first["job_id"])
+            self.assertEqual(browser_handoff.default_targets(clear=True), [])
+            self.assertEqual(browser_handoff.default_targets(), [])
+
+    def test_native_receipt_must_match_target_and_bound_account(self):
+        slot = {"target": "chrome/chatgpt", "job_id": "web-" + "a" * 24, "identity": "bound account",
+                "prompt": QUESTION}
+        receipt = {"target": slot["target"], "outcome": "sent", "receipt": "Found outgoing marker",
+                   "identity": "bound account"}
+        for response, expected in [(receipt, "sent"), (dict(receipt, identity="wrong"), "uncertain"),
+                                   (dict(receipt, target="safari/chatgpt"), "uncertain"),
+                                   (dict(receipt, receipt=""), "uncertain")]:
+            with self.subTest(response=response), patch.object(sys, "platform", "darwin"), \
+                 patch.object(Path, "is_file", return_value=True), \
+                 patch.object(browser_handoff.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(response))
+                outcome, explanation = browser_handoff.native_send(slot, 9)
+                self.assertEqual(outcome, expected)
+                self.assertTrue(explanation)
+                self.assertNotIn(QUESTION, run.call_args.args[0])
+                self.assertEqual(json.loads(run.call_args.kwargs["input"])["expected_identity"], "bound account")
+                self.assertEqual(run.call_args.kwargs["pass_fds"], (9,))
+
+    def test_doctor_works_outside_git_and_only_performs_read_only_probe(self):
+        result = subprocess.run([sys.executable, str(SCRIPTS / "browser_handoff.py"), "doctor", "--help"],
+                                cwd=self.root, text=True, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, 0)
+        response = {"outcome": "ready", "detail": "macOS accessibility permission is available"}
+        with patch.object(browser_handoff, "invoke_native",
+                          return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(response))) as bridge:
+            self.assertTrue(browser_handoff.doctor()["ready"])
+            bridge.assert_called_once_with({"action": "doctor"})
+        with patch.object(sys, "platform", "linux"):
+            probe = browser_handoff.doctor()
+            self.assertFalse(probe["ready"])
+            self.assertIn("macOS", probe["detail"])
 
 
 if __name__ == "__main__":

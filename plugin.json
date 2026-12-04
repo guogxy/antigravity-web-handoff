@@ -2,13 +2,13 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-web-handoff",
   "displayName": "Web Handoff",
-  "version": "1.1.0-beta.1",
+  "version": "1.1.0-beta.2",
   "description": "Send questions to selected Gemini, ChatGPT, or Grok browser sessions and record each submission.",
   "repository": "https://github.com/guogxy/antigravity-web-handoff",
   "homepage": "https://guogxy.github.io/antigravity-web-handoff/",
   "license": "MIT",
   "suggestedPrompts": [
-    "/web-handoff 绑定 Safari 里当前登录的 Gemini 账号。",
+    "/web-handoff 把「2 加 3 等于几？」发给 Safari 和 Chrome 里当前登录的 Gemini 和 ChatGPT。",
     "/web-handoff 网页试派。预览发给 Safari 的 Gemini 和 Chrome 的 ChatGPT 的问题，列出目标账号。"
   ]
 }
