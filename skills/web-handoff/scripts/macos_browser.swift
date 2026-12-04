@@ -10,17 +10,36 @@ struct Request: Decodable {
     let expected_identity: String?
     let job_id: String?
     let prompt: String?
+    let round: Int?
+    let chat_url: String?
 }
+
 struct Response: Encodable {
     let target: String
     let outcome: String
     let identity: String
     let receipt: String
     let detail: String
+    let chat_url: String?
+    let reply_markdown: String?
+    let reply_format: String?
+    let round: Int?
 }
+
 struct Failure: Error {
     let detail: String
     init(_ detail: String) { self.detail = detail }
+}
+
+struct SavedPasteboardItem {
+    let dataByType: [(NSPasteboard.PasteboardType, Data)]
+}
+
+struct TurnSegment {
+    let role: String // "user" or "assistant"
+    var normalizedText: String
+    var markdownLines: [String]
+    var copyButtons: [AXUIElement]
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -34,6 +53,11 @@ func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
 }
 func string(_ element: AXUIElement, _ name: String) -> String {
     attribute(element, name) as? String ?? ""
+}
+func intAttribute(_ element: AXUIElement, _ name: String) -> Int? {
+    if let n = attribute(element, name) as? NSNumber { return n.intValue }
+    if let s = attribute(element, name) as? String, let v = Int(s) { return v }
+    return nil
 }
 func normalized(_ text: String) -> String {
     text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -53,10 +77,10 @@ func hasLabel(_ element: AXUIElement, _ allowed: [String]) -> Bool {
 func children(_ element: AXUIElement) -> [AXUIElement] {
     attribute(element, "AXChildren") as? [AXUIElement] ?? []
 }
-func descendants(_ root: AXUIElement, stopAtWebArea: Bool = true) -> [AXUIElement] {
+func descendants(_ root: AXUIElement, stopAtWebArea: Bool = true, limit: Int = 8000) -> [AXUIElement] {
     var result: [AXUIElement] = []
     var stack = Array(children(root).reversed())
-    while let item = stack.popLast(), result.count < 6000 {
+    while let item = stack.popLast(), result.count < limit {
         result.append(item)
         if !stopAtWebArea || string(item, "AXRole") != "AXWebArea" {
             stack.append(contentsOf: children(item).reversed())
@@ -89,12 +113,69 @@ func setString(_ e: AXUIElement, _ name: String, _ value: String) -> Bool {
     AXUIElementSetAttributeValue(e, name as CFString, value as CFString) == .success
 }
 
+func snapshotPasteboard(_ pb: NSPasteboard) -> [SavedPasteboardItem] {
+    (pb.pasteboardItems ?? []).map { item in
+        let pairs = item.types.compactMap { type -> (NSPasteboard.PasteboardType, Data)? in
+            guard let data = item.data(forType: type) else { return nil }
+            return (type, data)
+        }
+        return SavedPasteboardItem(dataByType: pairs)
+    }
+}
+
+func restorePasteboard(_ pb: NSPasteboard, _ snapshot: [SavedPasteboardItem]) {
+    pb.clearContents()
+    guard !snapshot.isEmpty else { return }
+    let items: [NSPasteboardItem] = snapshot.compactMap { saved in
+        guard !saved.dataByType.isEmpty else { return nil }
+        let item = NSPasteboardItem()
+        for (type, data) in saved.dataByType {
+            item.setData(data, forType: type)
+        }
+        return item
+    }
+    if !items.isEmpty {
+        pb.writeObjects(items)
+    }
+}
+
+func copyViaTurnButton(_ button: AXUIElement) -> String? {
+    let pb = NSPasteboard.general
+    let saved = snapshotPasteboard(pb)
+    defer { restorePasteboard(pb, saved) }
+    let before = pb.changeCount
+    guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return nil }
+    let end = Date().addingTimeInterval(1.5)
+    while Date() < end {
+        if pb.changeCount != before {
+            if let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text
+            }
+            return nil
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    return nil
+}
+
+func turnMatches(_ normalizedTurnText: String, job: String, target: String, round: Int) -> Bool {
+    guard normalizedTurnText.contains("Job ID: " + job) && normalizedTurnText.contains("Target: " + target) else {
+        return false
+    }
+    if round <= 1 {
+        return !normalizedTurnText.contains("Target: " + target + " Round: ")
+    }
+    let marker = "Target: " + target + " Round: " + String(round)
+    return normalizedTurnText == marker || normalizedTurnText.contains(marker + " ") || normalizedTurnText.hasSuffix(marker)
+}
+
 final class Browser {
     let app: NSRunningApplication
     let ax: AXUIElement
     let service: String
     let host: String
     var expectedWindow: AXUIElement?
+
     init(target: String) throws {
         let parts = target.split(separator: "/").map(String.init)
         guard parts.count == 2, ["safari", "chrome"].contains(parts[0]), ["chatgpt", "gemini"].contains(parts[1]) else {
@@ -110,6 +191,17 @@ final class Browser {
         ax = AXUIElementCreateApplication(app.processIdentifier)
         _ = AXUIElementSetMessagingTimeout(ax, 2)
     }
+
+    func activateAndFocusWindow() throws -> AXUIElement {
+        _ = app.activate(options: [])
+        guard try waitFor(4, { self.app.isActive ? true : nil }) != nil else {
+            throw Failure("macOS could not bring the browser to the foreground.")
+        }
+        let w = try window()
+        expectedWindow = w
+        return w
+    }
+
     func window() throws -> AXUIElement {
         guard app.isActive, let window = elementAttribute(ax, "AXFocusedWindow") else {
             throw Failure("Browser has no focused window. Return to the selected profile and try again.")
@@ -119,9 +211,11 @@ final class Browser {
         }
         return window
     }
+
     func webArea(_ window: AXUIElement) -> AXUIElement? {
         descendants(window).first { string($0, "AXRole") == "AXWebArea" }
     }
+
     func approved(_ location: URL, fresh: Bool) -> Bool {
         guard location.scheme == "https", location.host == host, location.port == nil,
               location.user == nil, location.password == nil else { return false }
@@ -129,59 +223,118 @@ final class Browser {
         if service == "chatgpt" { return location.path.isEmpty || location.path == "/" }
         return location.path.range(of: #"^/(u/[0-9]+/)?app/?$"#, options: .regularExpression) != nil
     }
+
+    func approvedConversation(_ location: URL) -> Bool {
+        guard approved(location, fresh: false) else { return false }
+        if service == "chatgpt" {
+            return location.path.range(of: #"^/c/[A-Za-z0-9_-]+/?$"#, options: .regularExpression) != nil
+        }
+        return location.path.range(of: #"^/(u/[0-9]+/)?app/[A-Za-z0-9_-]+/?$"#, options: .regularExpression) != nil
+    }
+
     func page(fresh: Bool) throws -> AXUIElement? {
         guard let area = webArea(try window()), let location = url(area), approved(location, fresh: fresh) else { return nil }
         return area
     }
-    func openFresh(temporary: Bool = false) throws -> AXUIElement {
-        _ = app.activate(options: [])
-        guard try waitFor(4, { self.app.isActive ? true : nil }) != nil else {
-            throw Failure("macOS could not bring the browser to the foreground.")
-        }
-        let w = try window()
-        expectedWindow = w
-        var path = service == "gemini" ? "/app" : "/"
-        if service == "gemini", let previous = webArea(w), let current = url(previous),
-           approved(current, fresh: false), let accountPrefix = current.path.range(of: #"^/u/[0-9]+/"#, options: .regularExpression) {
-            path = String(current.path[accountPrefix]) + "app"
-        }
+
+    func navigateInNewTab(_ destination: String, fresh: Bool) throws -> AXUIElement {
+        let w = try activateAndFocusWindow()
         let before = webArea(w)
         try key(app, 17, modifiers: .maskCommand) // New tab
         guard let address = try waitFor(4, { () throws -> AXUIElement? in
             let currentWindow = try self.window()
             guard let focused = elementAttribute(self.ax, "AXFocusedUIElement"),
                   string(focused, "AXRole") == "AXTextField",
-                  string(focused,"AXIdentifier") == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
+                  string(focused, "AXIdentifier") == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
                     hasLabel(focused, ["address and search bar", "地址和搜索栏", "url", "智能搜索栏", "smart search field"]) else { return nil }
             if let old = before, let current = self.webArea(currentWindow), CFEqual(old, current) { return nil }
             return focused
         }) else { throw Failure("Could not verify a fresh tab and its native address field.") }
-        let destination = "https://" + host + path + (temporary ? "?temporary-chat=true" : "")
         guard setString(address, "AXValue", destination),
               string(address, "AXValue") == destination,
               let focused = elementAttribute(ax, "AXFocusedUIElement"), CFEqual(focused, address) else {
             throw Failure("Could not verify the fixed navigation address.")
         }
-        try key(app, 36) // Navigate using the browser's address field.
-        guard let area = try waitFor(18, { try self.page(fresh: true) }) else {
-            throw Failure("The browser did not reach the approved HTTPS new-chat page.")
+        try key(app, 36)
+        guard let area = try waitFor(18, { try self.page(fresh: fresh) }) else {
+            throw Failure("The browser did not reach the approved HTTPS page.")
         }
         return area
     }
 
+    func openFresh(temporary: Bool = false) throws -> AXUIElement {
+        let w = try activateAndFocusWindow()
+        var path = service == "gemini" ? "/app" : "/"
+        if service == "gemini", let previous = webArea(w), let current = url(previous),
+           approved(current, fresh: false), let accountPrefix = current.path.range(of: #"^/u/[0-9]+/"#, options: .regularExpression) {
+            path = String(current.path[accountPrefix]) + "app"
+        }
+        let destination = "https://" + host + path + (temporary ? "?temporary-chat=true" : "")
+        return try navigateInNewTab(destination, fresh: true)
+    }
+
+    func tabButtons(_ window: AXUIElement) -> [AXUIElement] {
+        descendants(window, stopAtWebArea: true).filter {
+            string($0, "AXRole") == "AXRadioButton"
+        }
+    }
+
+    func locateConversation(job: String, target: String, chatURL: String?, expected: String?, allowOpenURL: Bool = true) throws -> (AXUIElement, String) {
+        let w = try activateAndFocusWindow()
+        if let current = try page(fresh: false), ownTurn(current, job: job, target: target, round: 1) {
+            let id = try waitFor(6, { try? self.account(descendants(current), expected: expected) })
+            guard let id else { throw Failure("The signed-in account could not be matched to this conversation.") }
+            return (current, id)
+        }
+
+        let tabs = tabButtons(w)
+        for tab in tabs {
+            guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else { continue }
+            if let matchedArea = try waitFor(1.2, { () throws -> AXUIElement? in
+                guard let candidate = try self.page(fresh: false),
+                      self.ownTurn(candidate, job: job, target: target, round: 1) else { return nil }
+                return candidate
+            }) {
+                guard let id = try waitFor(6, { try? self.account(descendants(matchedArea), expected: expected) }) else {
+                    throw Failure("The signed-in account in the matched tab differs from its saved binding.")
+                }
+                return (matchedArea, id)
+            }
+        }
+
+        if allowOpenURL, let raw = chatURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsed = URL(string: raw), approvedConversation(parsed) {
+            _ = try navigateInNewTab(parsed.absoluteString, fresh: false)
+            guard let verified = try waitFor(12, { () throws -> AXUIElement? in
+                guard let live = try self.page(fresh: false),
+                      self.ownTurn(live, job: job, target: target, round: 1) else { return nil }
+                return live
+            }) else {
+                throw Failure("Opened the recorded conversation URL, but the original Job ID and Target were not found.")
+            }
+            guard let id = try waitFor(6, { try? self.account(descendants(verified), expected: expected) }) else {
+                throw Failure("The signed-in account on the reopened conversation could not be matched.")
+            }
+            return (verified, id)
+        }
+
+        throw Failure("Could not locate an open tab (or recorded conversation URL) containing Job ID \(job) for \(target).")
+    }
+
     func composer(_ elements: [AXUIElement]) -> AXUIElement? {
-        let edits = elements.filter { ["AXTextArea","AXTextField"].contains(string($0, "AXRole")) }
+        let edits = elements.filter { ["AXTextArea", "AXTextField"].contains(string($0, "AXRole")) }
         if service == "chatgpt", let field = edits.first(where: { string($0, "AXDOMIdentifier") == "prompt-textarea" }) {
             return field
         }
         return edits.first {
             let name = labels($0).joined(separator: " ").lowercased()
-            return ["enter a prompt for gemini", "ask gemini", "问问 gemini", "向 gemini", "输入提示", "ask anything", "message chatgpt", "ask chatgpt", "询问 chatgpt", "询问任何问题", "有问题", "有任何问题", "想问什么", "发送消息给 chatgpt"].contains(where: name.contains)
+            return ["enter a prompt for gemini", "ask gemini", "问问 gemini", "向 gemini", "为 gemini 输入提示", "输入提示", "ask anything", "message chatgpt", "ask chatgpt", "询问 chatgpt", "询问任何问题", "有问题", "有任何问题", "想问什么", "发送消息给 chatgpt", "reply", "回复"].contains(where: name.contains)
         }
     }
+
     func account(_ elements: [AXUIElement], expected: String?) throws -> String {
         if service == "gemini" {
-            for e in elements where ["AXLink","AXButton","AXPopUpButton"].contains(string(e, "AXRole")) {
+            for e in elements where ["AXLink", "AXButton", "AXPopUpButton"].contains(string(e, "AXRole")) {
                 for title in labels(e) where ["google account", "google 账号", "google 帐号", "google 帳戶", "google アカウント"].contains(where: title.lowercased().hasPrefix) {
                     guard let match = title.range(of: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, options: .regularExpression) else { continue }
                     let email = String(title[match])
@@ -192,13 +345,13 @@ final class Browser {
             throw Failure("Gemini did not expose a signed-in account on this page.")
         }
         let sessionEntry = elements.contains { e in
-            ["AXLink","AXButton","AXPopUpButton"].contains(string(e,"AXRole")) &&
+            ["AXLink", "AXButton", "AXPopUpButton"].contains(string(e, "AXRole")) &&
                 hasLabel(e, ["log in", "login", "sign in", "sign up for free", "登录", "登入", "免费注册", "免費註冊"])
         }
         guard !sessionEntry else { throw Failure("ChatGPT is showing a sign-in screen.") }
         let profile = elements.first { e in
-            ["AXButton","AXPopUpButton"].contains(string(e,"AXRole")) &&
-            (hasLabel(e, ["open profile menu","打开个人资料菜单","开启用户菜单","打開個人資料選單","打开个人资料菜单栏","打开帐户菜单","打开账户菜单","打开个人菜单","open account menu","profile menu"]))
+            ["AXButton", "AXPopUpButton"].contains(string(e, "AXRole")) &&
+            (hasLabel(e, ["open profile menu", "打开个人资料菜单", "开启用户菜单", "打開個人資料選單", "打开个人资料菜单栏", "打开帐户菜单", "打开账户菜单", "打开个人菜单", "open account menu", "profile menu"]))
         }
         guard let profile else { throw Failure("ChatGPT did not expose its signed-in profile menu.") }
         if let expected {
@@ -209,17 +362,17 @@ final class Browser {
     }
 
     func blank(_ field: AXUIElement) -> Bool {
-        let value = string(field,"AXValue")
-        // Accessibility adapters sometimes include the editor's structural final newline.
+        let value = string(field, "AXValue")
         if value.isEmpty || value == "\n" || value == "\r\n" { return true }
-        let classes = attribute(field,"AXDOMClassList") as? [String] ?? []
+        let classes = attribute(field, "AXDOMClassList") as? [String] ?? []
         if service == "gemini", classes.contains("ql-blank"),
            let placeholder = children(field).first,
            let decorative = children(placeholder).first,
-           string(decorative,"AXRole") == "AXStaticText",
-           normalized(string(decorative,"AXValue")) == normalized(value) { return true }
+           string(decorative, "AXRole") == "AXStaticText",
+           normalized(string(decorative, "AXValue")) == normalized(value) { return true }
         return false
     }
+
     func form(expected: String?, temporary: Bool = false) throws -> (AXUIElement, AXUIElement, String) {
         _ = try openFresh(temporary: temporary)
         guard try waitFor(16, { () throws -> Bool? in
@@ -230,7 +383,7 @@ final class Browser {
         guard let area = try page(fresh: true), let field = composer(descendants(area)) else {
             throw Failure("The visible new-chat page changed while loading.")
         }
-        guard let identity = try waitFor(6, { try? self.account(descendants(area), expected:expected) }) else {
+        guard let identity = try waitFor(6, { try? self.account(descendants(area), expected: expected) }) else {
             throw Failure("The signed-in account could not be matched to this request.")
         }
         guard blank(field) else {
@@ -239,138 +392,444 @@ final class Browser {
             }
             throw Failure("The new tab contains a draft; it was preserved.")
         }
-        return (area,field,identity)
+        return (area, field, identity)
     }
 
-    func stillEditing(_ area: AXUIElement, _ field: AXUIElement) throws {
-        guard let current = try page(fresh: true), CFEqual(area,current),
-              let actual = composer(descendants(current)), CFEqual(field,actual) else {
+    func stillEditing(_ area: AXUIElement, _ field: AXUIElement, fresh: Bool = true) throws {
+        guard let current = try page(fresh: fresh), CFEqual(area, current),
+              let actual = composer(descendants(current)), CFEqual(field, actual) else {
             throw Failure("The active tab, site or composer changed.")
         }
     }
-    func insert(_ prompt: String, area: AXUIElement, field: AXUIElement) throws {
-        try stillEditing(area, field)
-        guard AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue) == .success else {
-            throw Failure("Could not focus the new-chat composer.")
+
+    func insert(_ prompt: String, area: AXUIElement, field: AXUIElement, fresh: Bool = true) throws {
+        try stillEditing(area, field, fresh: fresh)
+        guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw Failure("Could not focus the chat composer.")
         }
-        guard let focused = elementAttribute(ax, "AXFocusedUIElement"), CFEqual(focused,field) else {
+        guard let focused = elementAttribute(ax, "AXFocusedUIElement"), CFEqual(focused, field) else {
             throw Failure("Browser did not focus the verified chat composer.")
         }
         guard blank(field) else { throw Failure("A saved draft appeared. It was preserved.") }
         if setString(field, "AXSelectedText", prompt) {
-            _ = try waitFor(0.7, { draftMatches(string(field,"AXValue"),prompt) ? true : nil })
+            _ = try waitFor(0.7, { draftMatches(string(field, "AXValue"), prompt) ? true : nil })
         }
-        if !draftMatches(string(field,"AXValue"),prompt) && blank(field) {
-            try stillEditing(area,field)
+        if !draftMatches(string(field, "AXValue"), prompt) && blank(field) {
+            try stillEditing(area, field, fresh: fresh)
             if setString(field, "AXValue", prompt) {
-                _ = try waitFor(0.7, { draftMatches(string(field,"AXValue"),prompt) ? true : nil })
+                _ = try waitFor(0.7, { draftMatches(string(field, "AXValue"), prompt) ? true : nil })
             }
         }
-        if !draftMatches(string(field,"AXValue"),prompt) && blank(field) {
-            try stillEditing(area,field)
-            guard let focused = elementAttribute(ax,"AXFocusedUIElement"), CFEqual(focused,field),
+        if !draftMatches(string(field, "AXValue"), prompt) && blank(field) {
+            try stillEditing(area, field, fresh: fresh)
+            guard let focused = elementAttribute(ax, "AXFocusedUIElement"), CFEqual(focused, field),
                   app.isActive else { throw Failure("The editor lost focus before text entry.") }
             let units = Array(prompt.utf16)
             guard units.count <= 32767 else { throw Failure("The message exceeds the keyboard text insertion limit.") }
-            for down in [true,false] {
-                guard let e = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:down) else {
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else {
                     throw Failure("macOS keyboard text insertion is unavailable.")
                 }
-                e.keyboardSetUnicodeString(stringLength:units.count, unicodeString:units)
+                e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
                 e.postToPid(app.processIdentifier)
             }
-            _ = try waitFor(1.5, { draftMatches(string(field,"AXValue"),prompt) ? true : nil })
+            _ = try waitFor(1.5, { draftMatches(string(field, "AXValue"), prompt) ? true : nil })
         }
-        guard draftMatches(string(field,"AXValue"),prompt) else {
+        guard draftMatches(string(field, "AXValue"), prompt) else {
             throw Failure("Could not verify the complete question in the chat composer; inspect its draft.")
         }
     }
+
     func sendControl(_ area: AXUIElement) -> AXUIElement? {
         descendants(area).first { e in
-            string(e,"AXRole") == "AXButton" && attribute(e,"AXEnabled") as? Bool == true &&
+            string(e, "AXRole") == "AXButton" && attribute(e, "AXEnabled") as? Bool == true &&
             (hasLabel(e, ["send", "send message", "send prompt", "send (enter)", "submit prompt", "发送", "发送提示", "发送消息", "傳送", "傳送訊息", "发送提示词", "プロンプトを送信する", "メッセージを送信"]))
         }
     }
-    func ownTurn(_ area: AXUIElement, job: String, target: String) -> Bool {
-        // The authored heading either includes the message (Gemini) or introduces its text
-        // (ChatGPT). Stop scanning that turn on the next heading. Never count a draft.
+
+    func isGenerating(_ area: AXUIElement) -> Bool {
+        descendants(area).contains { e in
+            string(e, "AXRole") == "AXButton" && (attribute(e, "AXEnabled") as? Bool ?? true) &&
+            hasLabel(e, ["stop", "stop response", "stop streaming", "stop generating", "停止", "停止回答", "停止生成", "停止流式传输", "停止回应", "停止回應", "回答を停止", "生成を停止"])
+        }
+    }
+
+    func isUserHeading(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["you said", "you wrote", "你说", "你說", "您说", "あなた:"].contains(where: lower.hasPrefix)
+    }
+
+    func isAssistantHeading(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["gemini said", "gemini 说", "gemini 說", "gemini の回答", "chatgpt said", "chatgpt 说", "chatgpt 說", "chatgpt の回答"].contains(where: lower.hasPrefix)
+    }
+
+    func isTurnCopyButton(_ element: AXUIElement) -> Bool {
+        guard string(element, "AXRole") == "AXButton" else { return false }
+        return hasLabel(element, ["copy", "copy response", "copy message", "copy turn", "复制", "复制回复", "复制消息", "复制回答", "複製", "複製回覆", "コピー", "回答をコピー"])
+    }
+
+    func parseConversation(_ area: AXUIElement) -> [TurnSegment] {
+        var segments: [TurnSegment] = []
+        var currentRole: String?
+        var rawTokens: [String] = []
+        var mdLines: [String] = []
+        var copyBtns: [AXUIElement] = []
+
+        func flush() {
+            guard let role = currentRole else { return }
+            segments.append(TurnSegment(
+                role: role,
+                normalizedText: normalized(rawTokens.joined(separator: " ")),
+                markdownLines: mdLines,
+                copyButtons: copyBtns
+            ))
+            currentRole = nil
+            rawTokens = []
+            mdLines = []
+            copyBtns = []
+        }
+
+        func walk(_ e: AXUIElement, depth: Int) {
+            let role = string(e, "AXRole")
+            if ["AXTextArea", "AXTextField", "AXWebArea"].contains(role) || depth > 55 { return }
+            if role == "AXHeading" {
+                let headingLabel = normalized(labels(e).joined(separator: " "))
+                if isUserHeading(headingLabel) {
+                    flush()
+                    currentRole = "user"
+                    rawTokens.append(headingLabel)
+                    return
+                }
+                if isAssistantHeading(headingLabel) {
+                    flush()
+                    currentRole = "assistant"
+                    return
+                }
+                if currentRole == "assistant" {
+                    let level = max(1, min(6, intAttribute(e, "AXValue") ?? 3))
+                    let text = headingLabel.isEmpty ? normalized(children(e).map { string($0, "AXValue") }.joined(separator: " ")) : headingLabel
+                    if !text.isEmpty {
+                        mdLines.append(String(repeating: "#", count: level) + " " + text)
+                        rawTokens.append(text)
+                    }
+                    return
+                }
+            }
+
+            if currentRole == "user" && role == "AXStaticText" {
+                let piece = string(e, "AXValue") + " " + labels(e).joined(separator: " ")
+                rawTokens.append(piece)
+            } else if currentRole == "assistant" {
+                if isTurnCopyButton(e) {
+                    copyBtns.append(e)
+                } else if role == "AXStaticText" {
+                    let val = string(e, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty {
+                        rawTokens.append(val)
+                        if mdLines.last != val {
+                            mdLines.append(val)
+                        }
+                    }
+                }
+            }
+
+            for c in children(e) {
+                walk(c, depth: depth + 1)
+            }
+        }
+
+        for c in children(area) {
+            walk(c, depth: 0)
+        }
+        flush()
+        return segments
+    }
+
+    func ownTurn(_ area: AXUIElement, job: String, target: String, round: Int = 1) -> Bool {
         var inTurn = false
         var texts: [String] = []
         func matched() -> Bool {
-            let text = normalized(texts.joined(separator:" "))
-            return text.contains("Job ID: " + job) && text.contains("Target: " + target)
+            turnMatches(normalized(texts.joined(separator: " ")), job: job, target: target, round: round)
         }
         func scan(_ e: AXUIElement, depth: Int) -> Bool {
-            let role = string(e,"AXRole")
-            if ["AXTextArea","AXTextField","AXWebArea"].contains(role) || depth > 45 { return false }
+            let role = string(e, "AXRole")
+            if ["AXTextArea", "AXTextField", "AXWebArea"].contains(role) || depth > 50 { return false }
             if role == "AXHeading" {
                 if matched() { return true }
                 texts = []
-                let name = normalized(labels(e).joined(separator:" ")).lowercased()
-                inTurn = ["you said","you wrote","你说","你說","您说","あなた:"].contains(where: name.hasPrefix)
-                if inTurn { texts.append(name.isEmpty ? "" : labels(e).joined(separator:" ")) }
+                let name = normalized(labels(e).joined(separator: " "))
+                inTurn = isUserHeading(name)
+                if inTurn { texts.append(name) }
             }
             if inTurn && role == "AXStaticText" {
-                texts.append(string(e,"AXValue") + " " + labels(e).joined(separator:" "))
+                texts.append(string(e, "AXValue") + " " + labels(e).joined(separator: " "))
                 if matched() { return true }
             }
             if matched() { return true }
-            for c in children(e) { if scan(c, depth: depth+1) {return true} }
+            for c in children(e) { if scan(c, depth: depth + 1) { return true } }
             return false
         }
-        for c in children(area) { if scan(c,depth:0) {return true} }
+        for c in children(area) { if scan(c, depth: 0) { return true } }
         return false
+    }
+
+    func assistantSegment(in area: AXUIElement, job: String, target: String, round: Int) -> (foundUser: Bool, assistant: TurnSegment?) {
+        let segments = parseConversation(area)
+        guard let idx = segments.lastIndex(where: { $0.role == "user" && turnMatches($0.normalizedText, job: job, target: target, round: round) }) else {
+            return (false, nil)
+        }
+        if idx + 1 < segments.count, segments[idx + 1].role == "assistant" {
+            return (true, segments[idx + 1])
+        }
+        return (true, nil)
+    }
+
+    func bestConversationURL(fallback: String?) -> String? {
+        if let w = try? window(), let area = webArea(w), let live = url(area), approved(live, fresh: false) {
+            if approvedConversation(live) { return live.absoluteString }
+            return fallback ?? live.absoluteString
+        }
+        return fallback
     }
 }
 
 var target = ""
 var identity = ""
 var submitted = false
-func reply(_ outcome: String, _ detail: String, receipt: String = "") {
-    let response = Response(target: target, outcome: outcome, identity: identity, receipt: receipt, detail: detail)
-    if let data = try? JSONEncoder().encode(response) { FileHandle.standardOutput.write(data); print() }
+var activeRound: Int? = nil
+var knownChatURL: String? = nil
+
+func reply(_ outcome: String, _ detail: String, receipt: String = "", replyMarkdown: String? = nil, replyFormat: String? = nil) {
+    let response = Response(
+        target: target,
+        outcome: outcome,
+        identity: identity,
+        receipt: receipt,
+        detail: detail,
+        chat_url: knownChatURL,
+        reply_markdown: replyMarkdown,
+        reply_format: replyFormat,
+        round: activeRound
+    )
+    if let data = try? JSONEncoder().encode(response) {
+        FileHandle.standardOutput.write(data)
+        print()
+    }
 }
+
 do {
     let r = try JSONDecoder().decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile())
     target = r.target ?? ""
+    activeRound = r.round
+    knownChatURL = r.chat_url
+
     let trusted: Bool
     if r.action == "request-permission" {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
         trusted = AXIsProcessTrustedWithOptions(options as CFDictionary)
-    } else { trusted = AXIsProcessTrusted() }
+    } else {
+        trusted = AXIsProcessTrusted()
+    }
     guard trusted else {
         throw Failure("macOS Accessibility access is required for the application launching this command (Antigravity). Enable it in System Settings → Privacy & Security → Accessibility, then retry.")
     }
-    if ["doctor","request-permission"].contains(r.action) { reply("ready", "macOS Accessibility is available."); exit(0) }
-    guard ["inspect","send"].contains(r.action) else { throw Failure("Unsupported action.") }
-    let job = r.job_id ?? "", prompt = r.prompt ?? ""
-    if r.action == "send" {
-        guard !job.isEmpty, job.range(of: #"^[A-Za-z0-9_-]+$"#,options:.regularExpression) != nil,
-              prompt.hasPrefix("Job ID: " + job + "\nTarget: " + target + "\n\n"),
-              !prompt.dropFirst(("Job ID: " + job + "\nTarget: " + target + "\n\n").count).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
-        else { throw Failure("Job and target markers must match the outgoing question.") }
+    if ["doctor", "request-permission"].contains(r.action) {
+        reply("ready", "macOS Accessibility is available.")
+        exit(0)
     }
+    guard ["inspect", "send", "followup", "collect", "reconcile"].contains(r.action) else {
+        throw Failure("Unsupported action.")
+    }
+
+    let job = r.job_id ?? ""
+    let prompt = r.prompt ?? ""
+    let round = r.round ?? 1
+    activeRound = round
+
+    if ["send", "followup", "collect", "reconcile"].contains(r.action), r.action != "inspect" {
+        guard !job.isEmpty, job.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
+            throw Failure("Valid job_id is required.")
+        }
+    }
+
+    if r.action == "send" {
+        let header = "Job ID: " + job + "\nTarget: " + target + "\n\n"
+        guard prompt.hasPrefix(header),
+              !prompt.dropFirst(header.count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure("Job and target markers must match the outgoing question.")
+        }
+    } else if r.action == "followup" {
+        guard round >= 2 else { throw Failure("Follow-up round must be 2 or greater.") }
+        let header = "Job ID: " + job + "\nTarget: " + target + "\nRound: " + String(round) + "\n\n"
+        guard prompt.hasPrefix(header),
+              !prompt.dropFirst(header.count).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure("Job, target, and round markers must match the outgoing follow-up question.")
+        }
+    }
+
     let b = try Browser(target: target)
-    let (area,field,id) = try b.form(expected: r.expected_identity)
+
+    if r.action == "inspect" {
+        let (_, _, id) = try b.form(expected: r.expected_identity)
+        identity = id
+        reply("ready", "Fresh signed-in chat verified.")
+        exit(0)
+    }
+
+    if r.action == "reconcile" {
+        if let (area, id) = try? b.locateConversation(job: job, target: target, chatURL: r.chat_url, expected: r.expected_identity, allowOpenURL: true) {
+            identity = id
+            knownChatURL = b.bestConversationURL(fallback: r.chat_url)
+            if b.ownTurn(area, job: job, target: target, round: round) {
+                reply("sent", "Found the matching authored turn in the browser conversation.", receipt: "Reconciled visible turn for Job ID \(job), Target \(target), Round \(round).")
+                exit(0)
+            }
+        }
+        reply("not-found", "No matching authored turn was found in open tabs or recorded conversation URL.")
+        exit(0)
+    }
+
+    if r.action == "collect" {
+        let (area, id) = try b.locateConversation(job: job, target: target, chatURL: r.chat_url, expected: r.expected_identity, allowOpenURL: true)
+        identity = id
+        knownChatURL = b.bestConversationURL(fallback: r.chat_url)
+
+        if b.isGenerating(area) {
+            reply("generating", "The web model is still generating its response.", receipt: "Stop button is active.")
+            exit(0)
+        }
+        let first = b.assistantSegment(in: area, job: job, target: target, round: round)
+        guard first.foundUser else {
+            reply("not-sent", "The target conversation does not contain the authored turn for Round \(round).")
+            exit(1)
+        }
+        guard let seg1 = first.assistant, !seg1.normalizedText.isEmpty, !seg1.copyButtons.isEmpty else {
+            reply("generating", "Assistant reply or its completion toolbar is not ready yet.")
+            exit(0)
+        }
+
+        // Confirm stability across a short interval so thinking/streaming transitions are never truncated.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        guard let liveArea = try b.page(fresh: false) else {
+            throw Failure("The conversation tab changed while verifying reply stability.")
+        }
+        knownChatURL = b.bestConversationURL(fallback: knownChatURL)
+        if b.isGenerating(liveArea) {
+            reply("generating", "The web model resumed generating.", receipt: "Stop button appeared during stability check.")
+            exit(0)
+        }
+        let second = b.assistantSegment(in: liveArea, job: job, target: target, round: round)
+        guard let seg2 = second.assistant, seg2.normalizedText == seg1.normalizedText, let copyBtn = seg2.copyButtons.last else {
+            reply("generating", "Assistant reply text is still stabilizing.")
+            exit(0)
+        }
+
+        if let copied = copyViaTurnButton(copyBtn) {
+            reply(
+                "collected",
+                "Collected completed Markdown reply via turn copy control.",
+                receipt: "Verified stable completed turn and copied Markdown for Round \(round).",
+                replyMarkdown: copied,
+                replyFormat: "markdown-clipboard"
+            )
+            exit(0)
+        }
+
+        let fallbackMD = seg2.markdownLines.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fallbackMD.isEmpty else {
+            reply("generating", "Assistant reply body could not be read yet.")
+            exit(0)
+        }
+        reply(
+            "collected",
+            "Collected completed reply from Accessibility tree.",
+            receipt: "Verified stable completed turn with copy toolbar for Round \(round).",
+            replyMarkdown: fallbackMD,
+            replyFormat: "ax-structured"
+        )
+        exit(0)
+    }
+
+    if r.action == "followup" {
+        let (area, id) = try b.locateConversation(job: job, target: target, chatURL: r.chat_url, expected: r.expected_identity, allowOpenURL: true)
+        identity = id
+        knownChatURL = b.bestConversationURL(fallback: r.chat_url)
+        if b.isGenerating(area) {
+            throw Failure("The conversation is still generating a response; wait for completion before sending a follow-up.")
+        }
+        if b.ownTurn(area, job: job, target: target, round: round) {
+            throw Failure("Round \(round) already appears in this conversation; skipped duplicate submission.")
+        }
+        guard let field = b.composer(descendants(area)) else {
+            throw Failure("Could not locate the reply composer in the existing conversation.")
+        }
+        guard b.blank(field) else {
+            throw Failure("The existing conversation composer contains an unsent draft; it was preserved.")
+        }
+        try b.insert(prompt, area: area, field: field, fresh: false)
+        guard let button = try waitFor(4, { () throws -> AXUIElement? in
+            try b.stillEditing(area, field, fresh: false)
+            return b.sendControl(area)
+        }) else { throw Failure("No enabled Send button appeared for the follow-up. The question remains a draft.") }
+        try b.stillEditing(area, field, fresh: false)
+        guard try b.account(descendants(area), expected: r.expected_identity) == identity else {
+            throw Failure("The signed-in identity changed during the follow-up.")
+        }
+        guard draftMatches(string(field, "AXValue"), prompt) else {
+            throw Failure("The verified follow-up draft changed before submission.")
+        }
+        submitted = true
+        guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+            throw Failure("The browser did not confirm processing the Send button. Check the conversation before any retry.")
+        }
+        guard try waitFor(15, { () throws -> Bool? in
+            guard let live = try b.page(fresh: false), b.ownTurn(live, job: job, target: target, round: round) else { return nil }
+            return true
+        }) != nil else {
+            throw Failure("The Send button was pressed; a matching authored turn for Round \(round) could not be verified.")
+        }
+        knownChatURL = b.bestConversationURL(fallback: knownChatURL)
+        reply("sent", "Verified follow-up Round \(round) in the existing conversation.", receipt: "The new authored message contains the matching Job ID, Target, and Round \(round).")
+        exit(0)
+    }
+
+    // Default: r.action == "send" (Round 1 in a fresh tab)
+    let (area, field, id) = try b.form(expected: r.expected_identity)
     identity = id
-    if r.action == "inspect" { reply("ready","Fresh signed-in chat verified."); exit(0) }
-    try b.insert(prompt, area:area, field:field)
+    try b.insert(prompt, area: area, field: field, fresh: true)
     guard let button = try waitFor(4, { () throws -> AXUIElement? in
-        try b.stillEditing(area,field)
+        try b.stillEditing(area, field, fresh: true)
         return b.sendControl(area)
     }) else { throw Failure("No enabled Send button appeared. The question remains a draft.") }
-    try b.stillEditing(area,field)
-    guard try b.account(descendants(area), expected:r.expected_identity) == identity else { throw Failure("The signed-in identity changed during the handoff.") }
-    guard draftMatches(string(field,"AXValue"),prompt) else { throw Failure("The verified draft changed before submission.") }
-    submitted = true // An AX timeout can occur after the browser has accepted the press.
+    try b.stillEditing(area, field, fresh: true)
+    guard try b.account(descendants(area), expected: r.expected_identity) == identity else {
+        throw Failure("The signed-in identity changed during the handoff.")
+    }
+    guard draftMatches(string(field, "AXValue"), prompt) else {
+        throw Failure("The verified draft changed before submission.")
+    }
+    submitted = true
     guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
         throw Failure("The browser did not confirm processing the Send button. Check the conversation before any retry.")
     }
     guard try waitFor(15, { () throws -> Bool? in
-        guard let live = try b.page(fresh:false), b.ownTurn(live, job:job, target:target) else { return nil }
+        guard let live = try b.page(fresh: false), b.ownTurn(live, job: job, target: target, round: 1) else { return nil }
         return true
-    }) != nil else { throw Failure("The Send button was pressed; a matching authored turn could not be verified.") }
-    reply("sent", "Verified the outgoing turn in the selected browser.",receipt:"The new authored message contains the matching Job ID and Target.")
+    }) != nil else {
+        throw Failure("The Send button was pressed; a matching authored turn could not be verified.")
+    }
+    // Wait briefly for SPA router to assign the permanent conversation path (/app/<id> or /c/<id>) if available.
+    if let assigned = try waitFor(2.5, { () -> String? in
+        guard let live = try? b.page(fresh: false), let u = url(live), b.approvedConversation(u) else { return nil }
+        return u.absoluteString
+    }) {
+        knownChatURL = assigned
+    } else {
+        knownChatURL = b.bestConversationURL(fallback: nil)
+    }
+    reply("sent", "Verified the outgoing turn in the selected browser.", receipt: "The new authored message contains the matching Job ID and Target.")
 } catch {
     reply(submitted ? "uncertain" : "not-sent", (error as? Failure)?.detail ?? "Invalid native bridge request.")
+    exit(1)
 }

@@ -1,47 +1,38 @@
 # Web Handoff for Antigravity
 
-把一条问题发到你指定的 Gemini、ChatGPT 或 Grok 网页会话。Web Handoff 核对浏览器、站点和账号，记录每个目标的发送结果。各站答案留在自己的聊天中。
+把开发任务拆分或发送到你指定的 Gemini、ChatGPT 或 Grok 网页会话，自动收回完整 Markdown 答复并提取为候选补丁，在本地运行编译与测试验证，失败时定向追问原网页会话。
 
 ## 安装
 
-[下载 Web Handoff 1.1.0-beta.2（macOS）](https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.2/Web-Handoff-macOS.zip)。解压整个 ZIP 后双击 **Install.command**。也可以用 Antigravity CLI 安装。
+[下载 Web Handoff（macOS）](https://github.com/guogxy/antigravity-web-handoff/releases/latest/download/Web-Handoff-macOS.zip)。解压整个 ZIP 后双击 **Install.command**。也可以用 Antigravity CLI 安装：
 
 ```sh
 agy plugin install https://github.com/guogxy/antigravity-web-handoff
 ```
 
-安装后，在 Antigravity 打开本地 Git 项目并新建对话，输入 `/web-handoff`。脚本需要 Git 和 Python 3.9 或更新版本。外部浏览器模式还需要 macOS、可用的 Swift 工具链，以及系统授予 Antigravity 运行环境的辅助功能权限。Web Handoff 使用独立的插件目录和命令，可与原版 `/ios-handoff` 一起安装。[安装包与发布说明](https://github.com/guogxy/antigravity-web-handoff/releases/tag/v1.1.0-beta.2)
+安装后，在 Antigravity 打开本地 Git 项目并新建对话，输入 `/web-handoff`。脚本需要 Git 和 Python 3.9+；外部 Safari / Chrome 自动收发与追问需要 macOS、可用的 `/usr/bin/swift`，以及在「系统设置 → 隐私与安全性 → 辅助功能」中授予 **Antigravity** 权限。Web Handoff 使用独立的插件目录和命令，可与原版 `/ios-handoff` 并行安装。
 
-## 派单
+## 闭环用法（拆题 → 并行派单 → 回收候选补丁 → 本地验证 → 原会话追问）
 
-在 Antigravity 打开一个 Git 项目，把问题和浏览器写在同一条命令里。
+在 Antigravity 打开一个 Git 项目，既可以把同一问题发往多处，也可以让 Antigravity 按职责拆分任务闭环执行：
 
-> /web-handoff 把「Swift actor 为什么会在 await 期间重入？」发给 Safari 和 Chrome 里当前登录的 Gemini 和 ChatGPT。
+> `/web-handoff 审查图片缓存的并发问题：让 Safari 的 Gemini 查 await 前后的竞态风险，让 Chrome 的 ChatGPT 设计复现测试，收回两份结果并在本地跑测试验证。`
 
-选好常用账号后，可以把这四处设为本机默认目标，之后只需输入 `/web-handoff 你的问题`。也可以只点名一处，例如“发给 Safari 的 Gemini”。插件在 Mac 上逐个操作已登录的网页，按目标返回发送回执。收到问题后各站可以并行生成答案。使用“试派”可先预览。Grok 网页仍由用户手动提交。[操作手册与故障恢复](skills/web-handoff/WEB.md)
-
-## 1.1.0-beta.1 实测
-
-2026-12-04 在 macOS 上安装了独立插件，并在 Antigravity 2.36.0 的新会话中确认能够发现 `/web-handoff`。用同一个算术问题验证发送，每个目标附有独立标记。验证依据是新对话中可见的己方消息。
-
-| 浏览器 | Gemini | ChatGPT | 这次使用的通道 |
-| --- | --- | --- | --- |
-| Safari | 已发送 | 已发送 | Codex 宿主的 macOS 辅助功能，配合已安装插件的账本 |
-| Chrome | 已发送 | 已发送 | Codex 宿主的外部 Chrome 工具，配合已安装插件的账本 |
-| Antigravity 内置 | 已打开，未登录 | 已打开，未登录 | Antigravity 桌面会话调用内置浏览器子代理 |
-
-Safari 与 Chrome 在各站使用了相同的账号，测试覆盖四个发送位置。此次 Antigravity 会话没有外部 Safari 控制工具；其外部 Chrome DevTools MCP 调用 `list_pages` 在 60 秒后超时。要从 Antigravity 单独复现前两行，需要先连通相应工具。Grok 消费网页的手动发送和签名 Webhook 未包含在这次实测中。
+- **独立子任务**：支持 `--subtask TARGET=QUESTION` 与 `--tasks-file`，为每个浏览器会话指定独立角色、上下文文件与验收条件。
+- **防截断回收与候选补丁隔离**：等待网页端生成完毕（无活动停止按钮、出现回复复制栏且文本稳定）后无损读取 Markdown 并恢复系统剪贴板；代码块与 unified diff 自动存入 `.git/ios-handoff/` 下的候选目录（自动执行只读 `git apply --check`），绝不盲目覆盖工程源码。
+- **本地验证与原会话追问**：通过 `verify` 运行本地 `swift test` / `xcodebuild` / 单元测试，失败时自动生成精简报错简报，用 `followup` 发回原网页对话（`Round: 2+`）继续迭代。
+- **安全防重发**：发送中断记为 `uncertain`，通过 `reconcile` 只读核对原对话消息，不自动换号重发。详细命令见 [操作手册与闭环指南](skills/web-handoff/WEB.md)。
 
 ## 可选云端流程
 
-已有 Gemini Tasks 或 Grok Automations 的用户可继续通过 Gmail 或 Grok 签名 Webhook 派发 GitHub Issue，并收取 Google Docs 报告。该流程兼容原版的本地作业，云端连接需在 Web Handoff 中单独设置。[云端设置](skills/web-handoff/SETUP.md) · [MCP 与触发规则](TRIGGER_RULES.md)
+已有 Gemini Tasks 或 Grok Automations 的用户可继续通过 Gmail 或 Grok 签名 Webhook 派发 GitHub Issue，并收取 Google Docs 报告。[云端设置](skills/web-handoff/SETUP.md) · [MCP 与触发规则](TRIGGER_RULES.md)
 
 ## English
 
-Install Web Handoff, open a Git project in Antigravity, and invoke `/web-handoff`. Name the browser, provider, and account for each destination. A trial previews the handoff locally. [Browser workflow](skills/web-handoff/WEB.md)
+Install Web Handoff, open a Git project in Antigravity, and invoke `/web-handoff`. Split engineering tasks across signed-in Safari/Chrome Gemini and ChatGPT sessions, collect completed Markdown replies as isolated candidate patches, run local verification commands, and send targeted error follow-ups in the same conversation thread. [Browser workflow](skills/web-handoff/WEB.md)
 
 ## 日本語
 
-Web Handoff をインストールし、Antigravity で Git プロジェクトを開いて `/web-handoff` を実行します。送信先ごとにブラウザ、サービス、アカウントを指定します。試行ではローカルで送信内容を確認できます。[ブラウザ連携手順](skills/web-handoff/WEB.md)
+Web Handoff をインストールし、Antigravity で Git プロジェクトを開いて `/web-handoff` を実行します。Safari / Chrome のログイン済み Gemini・ChatGPT セッションへサブタスクを振り分け、完了した Markdown 回答を候補パッチとして回収し、ローカル検証と同一スレッドでの追加質問まで一貫して行えます。[ブラウザ連携手順](skills/web-handoff/WEB.md)
 
-项目源自 [Antigravity iOS Workflow](https://github.com/guogxy/antigravity-ios-workflow)，其中的协作指南和初版模板来自 Gemini Canvas 与配置包。[三语指南](https://guogxy.github.io/antigravity-web-handoff/) · [MIT License](LICENSE)
+项目源自 [Antigravity iOS Workflow](https://github.com/guogxy/antigravity-ios-workflow)。[三语指南](https://guogxy.github.io/antigravity-web-handoff/) · [MIT License](LICENSE)
