@@ -271,7 +271,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           job_id: { type: "string", description: "Optional job ID to focus in the UI." },
           tab: {
             type: "string",
-            enum: ["groups", "dispatch", "jobs", "flow"],
+            enum: ["workspace", "results"],
             description: "Initial workbench tab to display.",
           },
         },
@@ -304,6 +304,28 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       title: "Register Chrome Native Host",
       description: "App-only: install/update the Chrome Native Messaging host manifest.",
       inputSchema: { type: "object", properties: {} },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_open_chrome_installer",
+      title: "Open Extension Folder & Chrome Extensions Page",
+      description: "App-only: register native host, reveal chrome-extension folder in Finder, and open chrome://extensions for 1-drag install.",
+      inputSchema: { type: "object", properties: {} },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_apply_patch",
+      title: "Apply Verified Candidate Patch",
+      description: "App-only: apply a candidate unified diff stored inside .git/ios-handoff after verifying git apply --check.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          patch_path: { type: "string" },
+          reverse: { type: "boolean" },
+        },
+        required: ["repo_path", "patch_path"],
+      },
       _meta: APP_ONLY_META,
     },
     {
@@ -466,6 +488,62 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       content: [{ type: "text", text: res.exitCode === 0 ? "Chrome Native Messaging host registered." : res.stderr }],
       structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
     };
+  }
+
+  if (name === "app_open_chrome_installer") {
+    await runCli(["chrome-setup"], 15000);
+    const errors = [];
+    if (process.platform === "darwin") {
+      try {
+        await execFileAsync("open", ["-R", EXT_DIR], { timeout: 5000 });
+      } catch (e) {
+        errors.push("Finder: " + e.message);
+      }
+      try {
+        await execFileAsync("open", ["-a", "Google Chrome", "chrome://extensions"], { timeout: 5000 });
+      } catch (e) {
+        errors.push("Chrome: " + e.message);
+      }
+    }
+    return {
+      content: [{ type: "text", text: errors.length ? errors.join("; ") : "Opened Finder and chrome://extensions." }],
+      structuredContent: { ok: errors.length === 0, extension_dir: EXT_DIR, error: errors.join("; ") },
+    };
+  }
+
+  if (name === "app_apply_patch") {
+    const gitInfo = await resolveGitCommonDir(args.repo_path);
+    if (!gitInfo) {
+      return {
+        content: [{ type: "text", text: "Invalid Git repository." }],
+        structuredContent: { ok: false, error: "Invalid Git repository." },
+      };
+    }
+    const allowedRoot = path.join(gitInfo.commonDir, "ios-handoff");
+    const patchText = safeReadFile(args.patch_path, allowedRoot);
+    if (!patchText) {
+      return {
+        content: [{ type: "text", text: "Candidate patch file not found inside .git/ios-handoff." }],
+        structuredContent: { ok: false, error: "Candidate patch file not found." },
+      };
+    }
+    const resolvedPatch = path.resolve(args.patch_path);
+    const applyArgs = ["-C", gitInfo.root, "apply"];
+    if (args.reverse) applyArgs.push("-R");
+    try {
+      await execFileAsync("git", [...applyArgs, "--check", resolvedPatch], { timeout: 10000 });
+      await execFileAsync("git", [...applyArgs, resolvedPatch], { timeout: 10000 });
+      return {
+        content: [{ type: "text", text: args.reverse ? "Reverted patch cleanly." : "Applied patch cleanly." }],
+        structuredContent: { ok: true, reversed: Boolean(args.reverse) },
+      };
+    } catch (err) {
+      const msg = (err && err.stderr ? String(err.stderr) : err.message || "git apply failed").trim();
+      return {
+        content: [{ type: "text", text: msg }],
+        structuredContent: { ok: false, error: msg },
+      };
+    }
   }
 
   if (name === "app_groups_action") {
