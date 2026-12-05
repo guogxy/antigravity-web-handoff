@@ -19,6 +19,24 @@ const SERVICE_URLS = {
   grok: "https://grok.com/",
 };
 
+function serviceUrl(service, accountIndex) {
+  if (service === "gemini" && accountIndex !== null && accountIndex !== undefined && Number(accountIndex) > 0) {
+    return "https://gemini.google.com/u/" + Number(accountIndex) + "/app";
+  }
+  return SERVICE_URLS[service] || "chrome://newtab";
+}
+
+function geminiAccountIndexFromUrl(url) {
+  try {
+    const u = new URL(url || "");
+    if (u.hostname !== "gemini.google.com") return null;
+    const m = u.pathname.match(/^\/u\/(\d+)\//);
+    return m ? Number(m[1]) : 0;
+  } catch (_) {
+    return null;
+  }
+}
+
 let nativePort = null;
 let reconnectTimer = null;
 let connectedAt = null;
@@ -582,6 +600,10 @@ async function handleSendLocked(req, groupNum) {
   const prompt = req.prompt;
   const expectedIdentity = req.expected_identity || null;
   const collapseGroup = req.collapse_group !== false;
+  const accountIndex =
+    req.account_index !== null && req.account_index !== undefined && req.account_index !== ""
+      ? Number(req.account_index)
+      : null;
 
   if (!SERVICE_URLS[service]) {
     return { target, group: groupNum, outcome: "not-sent", detail: "Unsupported service: " + service };
@@ -590,40 +612,59 @@ async function handleSendLocked(req, groupNum) {
   await saveSlotStatus(groupNum, { jobId, target, service, status: "sending" });
   const win = await getTargetWindow();
 
+  async function isBlankUsableTab(candidate) {
+    if (serviceFromUrl(candidate.url) !== service) return false;
+    if (isApprovedConversationUrl(service, candidate.url)) return false;
+    if (service === "gemini" && accountIndex !== null) {
+      if (geminiAccountIndexFromUrl(candidate.url) !== accountIndex) return false;
+    }
+    try {
+      const probe = await runInTab(
+        candidate.id,
+        (svc) => {
+          const d = globalThis.__webHandoffDriver;
+          if (!d) return null;
+          const composer = d.findComposer(svc, document);
+          const turns = d.findTurns(svc, document);
+          return {
+            hasComposer: Boolean(composer),
+            blank: composer ? d.isComposerBlank(svc, composer) : false,
+            emptyHistory: turns.length === 0,
+          };
+        },
+        [service]
+      );
+      return Boolean(probe && probe.hasComposer && probe.blank && probe.emptyHistory);
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function findReusableBlankTab(temporaryChat) {
     if (temporaryChat) return null;
     const grp = await findGroupByNumber(groupNum, win.id);
-    if (!grp) return null;
-    const tabsInGroup = await chrome.tabs.query({ groupId: grp.id });
-    for (const candidate of tabsInGroup.reverse()) {
-      if (serviceFromUrl(candidate.url) !== service) continue;
-      if (isApprovedConversationUrl(service, candidate.url)) continue;
-      try {
-        const probe = await runInTab(
-          candidate.id,
-          (svc) => {
-            const d = globalThis.__webHandoffDriver;
-            if (!d) return null;
-            const composer = d.findComposer(svc, document);
-            const turns = d.findTurns(svc, document);
-            return {
-              hasComposer: Boolean(composer),
-              blank: composer ? d.isComposerBlank(svc, composer) : false,
-              emptyHistory: turns.length === 0,
-            };
-          },
-          [service]
-        );
-        if (probe && probe.hasComposer && probe.blank && probe.emptyHistory) {
+    if (grp) {
+      const tabsInGroup = await chrome.tabs.query({ groupId: grp.id });
+      for (const candidate of tabsInGroup.reverse()) {
+        if (await isBlankUsableTab(candidate)) return candidate;
+      }
+    }
+    // Adopt an already-open ungrouped blank Gemini tab matching the requested /u/N/ account index!
+    if (service === "gemini" && accountIndex !== null) {
+      const winTabs = await chrome.tabs.query({ windowId: win.id });
+      for (const candidate of winTabs.reverse()) {
+        if (candidate.groupId !== -1 && candidate.groupId !== undefined) continue;
+        if (await isBlankUsableTab(candidate)) {
+          await putTabInNumberedGroup(candidate.id, groupNum, win.id, collapseGroup);
           return candidate;
         }
-      } catch (_) {}
+      }
     }
     return null;
   }
 
   async function prepareFreshTab(temporaryChat) {
-    let url = SERVICE_URLS[service];
+    let url = serviceUrl(service, accountIndex);
     if (service === "chatgpt" && temporaryChat) {
       url = "https://chatgpt.com/?temporary-chat=true";
     }

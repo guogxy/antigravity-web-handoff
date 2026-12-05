@@ -918,6 +918,60 @@ setTimeout(() => {
                     except OSError:
                         pass
 
+    def test_cws_package_strips_key_and_external_extension_preinstall_authorizes_store_id(self):
+        import zipfile
+        out_zip = self.root / "Web-Handoff-Chrome-Web-Store.zip"
+        res = chrome_bridge.build_cws_package(out_zip)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stripped_key"])
+        self.assertTrue(out_zip.is_file())
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("manifest.json", names)
+            self.assertIn("icons/icon-128.png", names)
+            self.assertIn("background.js", names)
+            self.assertIn("dom_driver.js", names)
+            cws_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            self.assertNotIn("key", cws_manifest)
+            self.assertEqual(cws_manifest["manifest_version"], 3)
+            self.assertEqual(cws_manifest["icons"]["128"], "icons/icon-128.png")
+
+        fake_store_id = "abcdefghijklmnopabcdefghijklmnop"
+        ext_dir = self.root / "External Extensions"
+        nmh_dir = self.root / "NativeMessagingHosts"
+        installed = chrome_bridge.install_external_extension(
+            store_extension_id=fake_store_id,
+            external_dirs=[ext_dir],
+            manifest_dirs=[nmh_dir],
+        )
+        self.assertEqual(installed["store_extension_id"], fake_store_id)
+        ext_json = json.loads((ext_dir / f"{fake_store_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(ext_json["external_update_url"], chrome_bridge.CWS_UPDATE_URL)
+        nmh_json = json.loads((nmh_dir / f"{chrome_bridge.HOST_NAME}.json").read_text(encoding="utf-8"))
+        self.assertIn(f"chrome-extension://{chrome_bridge.EXTENSION_ID}/", nmh_json["allowed_origins"])
+        self.assertIn(f"chrome-extension://{fake_store_id}/", nmh_json["allowed_origins"])
+
+    def test_multi_account_gemini_target_normalization_and_wire_payload(self):
+        self.assertEqual(browser_handoff.normalize_target("1/gemini"), "chrome/1/gemini")
+        self.assertEqual(browser_handoff.normalize_target("2/gemini@u1"), "chrome/2/gemini@u1")
+        self.assertEqual(browser_handoff.normalize_target("3/gemini:2"), "chrome/3/gemini@u2")
+        self.assertEqual(browser_handoff.parse_target_account_index("chrome/2/gemini@u1"), 1)
+        self.assertEqual(browser_handoff.parse_target_account_index("chrome/3/gemini@u2"), 2)
+        self.assertEqual(browser_handoff.target_slug("chrome/2/gemini@u1"), "chrome-2-gemini-u1")
+
+        planned = self.cli(
+            "start",
+            "--repo", str(self.repo),
+            "--target", "1/gemini",
+            "--target", "2/gemini@u1",
+            "--target", "3/gemini@u2",
+            "--question", "Check 3 Gemini accounts in parallel",
+            "--current-accounts",
+        )
+        self.assertIsNone(planned["targets"]["chrome/1/gemini"].get("account_index"))
+        self.assertEqual(planned["targets"]["chrome/2/gemini@u1"]["account_index"], 1)
+        self.assertEqual(planned["targets"]["chrome/3/gemini@u2"]["account_index"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

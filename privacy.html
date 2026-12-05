@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Privacy Policy — Web Handoff for Antigravity</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; max-width: 740px; margin: 40px auto; padding: 0 20px 60px; color: #0f172a; line-height: 1.7; }
+  h1 { font-size: 28px; margin-bottom: 6px; }
+  h2 { font-size: 18px; margin-top: 28px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+  .meta { color: #64748b; font-size: 14px; margin-bottom: 24px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>Privacy Policy — Web Handoff Background Bridge</h1>
+<p class="meta">Last updated: December 2026 · Repository: <a href="https://github.com/guogxy/antigravity-web-handoff">guogxy/antigravity-web-handoff</a></p>
+
+<h2>1. Local-Only Architecture (Zero Remote Telemetry)</h2>
+<p><strong>Web Handoff Background Bridge</strong> is a 100% local Chrome extension that bridges Chrome Tab Groups (1–8) to the user's own local Antigravity plugin via Chrome's Native Messaging host (<code>com.guogxy.web_handoff</code>). The extension has <strong>no developer backend, no analytics, no telemetry, no advertising, and no third-party tracking servers</strong>.</p>
+
+<h2>2. Data Accessed and Why</h2>
+<ul>
+  <li><strong>Supported AI Web Pages Only</strong> (<code>https://gemini.google.com/*</code>, <code>https://chatgpt.com/*</code>, <code>https://grok.com/*</code>): When the user explicitly dispatches a task from their local Antigravity workstation, the extension injects prompts and user-selected file attachments into background tabs on those sites, verifies the visible signed-in account label to avoid misrouting, and reads the assistant's Markdown reply back to the user's local Git workspace.</li>
+  <li><strong>Chrome Tabs &amp; Tab Groups</strong>: Used strictly to create, color-code, collapse, reuse, and focus numbered Tab Groups <code>1</code>–<code>8</code> without stealing focus from the user's active tab.</li>
+  <li><strong>Local Storage</strong> (<code>chrome.storage.local</code>): Stores transient tab-group status and active task watch metadata locally inside the browser profile.</li>
+</ul>
+
+<h2>3. Data Sharing and Retention</h2>
+<p>The extension never sells, transfers, or transmits user data to the extension author or any third party. All prompts, attachments, and replies stay strictly between the user's own browser, the AI web services the user explicitly chose to use, and the user's local filesystem (<code>.git/web-handoff/</code>). Uninstalling the extension deletes all extension storage immediately.</p>
+
+<h2>4. Contact</h2>
+<p>Questions or security reports may be filed at <a href="https://github.com/guogxy/antigravity-web-handoff/issues">GitHub Issues</a>.</p>
+</body>
+</html>

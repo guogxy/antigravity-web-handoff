@@ -339,7 +339,7 @@ function waitForFileChange(filePath, sinceMs, timeoutMs) {
 }
 
 const server = new Server(
-  { name: "antigravity-web-handoff-ui", version: "2.2.0" },
+  { name: "antigravity-web-handoff-ui", version: "2.3.0" },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -434,9 +434,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "app_chrome_setup",
-      title: "Register Chrome Native Host",
-      description: "App-only: install/update the Chrome Native Messaging host manifest.",
-      inputSchema: { type: "object", properties: {} },
+      title: "Register Chrome Native Host & External Extension",
+      description: "App-only: install/update Native Messaging host manifest and optional Chrome Web Store External Extensions JSON.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          store_extension_id: { type: "string" },
+          open_store: { type: "boolean" },
+        },
+      },
       _meta: APP_ONLY_META,
     },
     {
@@ -666,9 +672,16 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   }
 
   if (name === "app_chrome_setup") {
-    const res = await runCli(["chrome-setup"], 15000);
+    const cliArgs = ["chrome-setup"];
+    if (args.store_extension_id) cliArgs.push("--store-extension-id", String(args.store_extension_id));
+    const res = await runCli(cliArgs, 15000);
+    if (res.exitCode === 0 && args.open_store && res.json && res.json.store_url && process.platform === "darwin") {
+      try {
+        await execFileAsync("open", ["-a", "Google Chrome", res.json.store_url], { timeout: 5000 });
+      } catch (_) {}
+    }
     return {
-      content: [{ type: "text", text: res.exitCode === 0 ? "Chrome Native Messaging host registered." : res.stderr }],
+      content: [{ type: "text", text: res.exitCode === 0 ? "Chrome bridge setup completed." : res.stderr }],
       structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
     };
   }

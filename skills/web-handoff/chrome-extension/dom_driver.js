@@ -302,9 +302,13 @@
       return { ok: true };
     }
 
-    // Method 3: Paragraph DOM construction + InputEvent
+    // Method 3: Paragraph DOM construction + InputEvent (TrustedHTML-safe: never assigns innerHTML)
     if (isComposerBlank(service, el)) {
-      el.innerHTML = "";
+      if (typeof el.replaceChildren === "function") {
+        el.replaceChildren();
+      } else {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
       const lines = text.split("\n");
       for (const line of lines) {
         const p = document.createElement("p");
@@ -1052,8 +1056,11 @@
       }
     }
 
-    // Strategy 2: Synthetic DragEvent('drop') on composer / form dropzone (works on Gemini, ChatGPT, Grok).
+    // Strategy 2: Synthetic DragEvent('drop') on the site's real dropzone (verified live on Gemini 2026:
+    // .xap-uploader-dropzone / [file-drop-zone] accepts DataTransfer drops directly with zero OS dialog).
+    const geminiDropZone = service === "gemini" && d.querySelector ? d.querySelector(".xap-uploader-dropzone, [file-drop-zone]") : null;
     const dropTarget =
+      geminiDropZone ||
       (composer && (composer.closest("form, .input-area-container, [data-testid='composer-background']") || composer)) ||
       d.body;
     if (!options.skipDrop && dropTarget && typeof DragEvent !== "undefined") {
@@ -1082,7 +1089,7 @@
     const composer = findComposer(service, d);
     const scope =
       (composer &&
-        (composer.closest("form, .input-area-container, .bottom-container, [data-testid='composer-background']") ||
+        (composer.closest("input-area-v2, form, .input-area-container, .bottom-container, [data-testid='composer-background']") ||
           composer.parentElement)) ||
       d.body;
     if (!scope) return { ready: false, uploading: false, matched: 0 };
@@ -1091,12 +1098,21 @@
       scope.querySelectorAll('[role="progressbar"], .uploading, [data-testid*="uploading"], mat-progress-spinner, circle.animate-spin')
     ).some(isVisible);
 
-    const scopeText = (scope.innerText || scope.textContent || "").toLowerCase();
+    const previewContainer = d.querySelector ? d.querySelector("uploader-file-preview-container") : null;
+    const scopeText = (
+      (scope.innerText || scope.textContent || "") +
+      "\n" +
+      (previewContainer ? previewContainer.innerText || previewContainer.textContent || "" : "")
+    ).toLowerCase();
     let matched = 0;
     for (const name of expectedNames || []) {
       const base = String(name || "").toLowerCase();
-      if (base && scopeText.includes(base)) matched++;
+      const stem = base.replace(/\.[^.]+$/, "");
+      if ((base && scopeText.includes(base)) || (stem && stem.length >= 3 && scopeText.includes(stem))) matched++;
     }
+    const hasChipEl = Array.from(
+      (previewContainer || scope).querySelectorAll("uploader-file-preview, .file-preview-chip")
+    ).some(isVisible);
     const hasRemoveBtn = Array.from(scope.querySelectorAll("button")).some((btn) => {
       if (!isVisible(btn)) return false;
       return elementLabels(btn).some((l) => {
@@ -1104,8 +1120,8 @@
         return low.includes("remove") || low.includes("delete") || low.includes("移除") || low.includes("删除");
       });
     });
-    const hasPreviewImg = Array.from(scope.querySelectorAll('img[src^="blob:"], img[src^="data:image"]')).some(isVisible);
-    const detected = matched > 0 || hasRemoveBtn || hasPreviewImg;
+    const hasPreviewImg = Array.from((previewContainer || scope).querySelectorAll('img[src^="blob:"], img[src^="data:image"]')).some(isVisible);
+    const detected = matched > 0 || hasChipEl || hasRemoveBtn || hasPreviewImg;
     return { ready: detected && !uploading, uploading, detected, matched };
   }
 

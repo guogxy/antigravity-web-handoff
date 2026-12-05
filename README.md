@@ -1,4 +1,4 @@
-# Web Handoff for Antigravity (`v2.2.0`)
+# Web Handoff for Antigravity (`v2.3.0`)
 
 专为 **Antigravity** 打造的极简多网页 AI 协同插件：**Antigravity 图形化工作台（MCP App）** + **Chrome MV3 1–8 编号彩色标签页组后台扩展**。
 

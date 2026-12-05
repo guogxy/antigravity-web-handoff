@@ -37,7 +37,8 @@ SEND_TARGETS = ("chrome/gemini", "chrome/chatgpt", "chrome/grok", *CHROME_GROUP_
 DEFAULT_CHROME_GROUPS = {"gemini": "1", "chatgpt": "2", "grok": "3"}
 
 WEB_JOB_ID = re.compile(r"web-[a-f0-9]{24}")
-GROUP_SHORTHAND = re.compile(r"^(?:chrome/)?(?:group[-_]?|g)?([1-8])/(gemini|chatgpt|grok)$", re.IGNORECASE)
+GROUP_SHORTHAND = re.compile(r"^(?:chrome/)?(?:group[-_]?|g)?([1-8])/(gemini|chatgpt|grok)(?:(?:@u?|:u?)([0-9]))?$", re.IGNORECASE)
+BASE_ACCOUNT_TARGET = re.compile(r"^(chrome|antigravity)/(gemini|chatgpt|grok)(?:(?:@u?|:u?)([0-9]))?$", re.IGNORECASE)
 FENCE_PATTERN = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\n]*)\n(.*?)\n[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
 PATH_COMMENT_PATTERN = re.compile(r"^(?://|#|--|/\*+|<!--)\s*(?:[Ff]ile|[Pp]ath)\s*:\s*([^\s*>-]+)")
 DIFF_TARGET_PATTERN = re.compile(r"^\+\+\+\s+(?:b/)?([^\t\n]+)", re.MULTILINE)
@@ -107,6 +108,7 @@ PRESERVED_SLOT_KEYS = (
     "browser",
     "group",
     "service",
+    "account_index",
     "origin",
     "identity",
     "subtask",
@@ -199,17 +201,41 @@ def normalize_target(raw):
     text = str(raw or "").strip()
     match = GROUP_SHORTHAND.fullmatch(text)
     if match:
-        group, service = match.groups()
-        return f"chrome/{group}/{service.lower()}"
+        group, service, acct = match.groups()
+        suffix = f"@u{acct}" if acct is not None else ""
+        return f"chrome/{group}/{service.lower()}{suffix}"
+    base_match = BASE_ACCOUNT_TARGET.fullmatch(text)
+    if base_match:
+        browser, service, acct = base_match.groups()
+        suffix = f"@u{acct}" if acct is not None else ""
+        return f"{browser.lower()}/{service.lower()}{suffix}"
     return text.lower()
 
 
+def parse_target_account_index(target):
+    text = str(target or "").strip()
+    m = GROUP_SHORTHAND.fullmatch(text) or BASE_ACCOUNT_TARGET.fullmatch(text)
+    if m and m.group(3) is not None:
+        return int(m.group(3))
+    return None
+
+
+def is_valid_target(target, send_only=False):
+    norm = normalize_target(target)
+    if GROUP_SHORTHAND.fullmatch(norm):
+        return True
+    base = BASE_ACCOUNT_TARGET.fullmatch(norm)
+    if base:
+        return base.group(1) == "chrome" if send_only else True
+    return False
+
+
 def parse_target_choice(allowed):
-    allowed_set = set(allowed)
+    send_only = allowed is SEND_TARGETS
 
     def _parse(value):
         norm = normalize_target(value)
-        if norm not in allowed_set:
+        if not is_valid_target(norm, send_only=send_only):
             raise argparse.ArgumentTypeError(f"invalid target '{value}'")
         return norm
 
@@ -217,16 +243,18 @@ def parse_target_choice(allowed):
 
 
 def parse_target_parts(target):
-    parts = target.split("/")
-    if len(parts) == 3 and parts[0] == "chrome" and parts[1] in GROUP_NUMBERS and parts[2] in ORIGINS:
-        return parts[0], parts[1], parts[2]
-    if len(parts) == 2 and parts[0] in BROWSERS and parts[1] in ORIGINS:
-        return parts[0], None, parts[1]
+    norm = normalize_target(target)
+    m = GROUP_SHORTHAND.fullmatch(norm)
+    if m:
+        return "chrome", m.group(1), m.group(2).lower()
+    b = BASE_ACCOUNT_TARGET.fullmatch(norm)
+    if b:
+        return b.group(1).lower(), None, b.group(2).lower()
     raise HandoffError(f"Unsupported browser target: {target}")
 
 
 def is_chrome_group_target(target):
-    return target in CHROME_GROUP_TARGETS
+    return bool(GROUP_SHORTHAND.fullmatch(normalize_target(target)))
 
 
 @contextmanager
@@ -296,14 +324,17 @@ def read_bindings(path):
 
 
 def target_slug(target):
-    return target.replace("/", "-")
+    return target.replace("/", "-").replace("@", "-")
 
 
 def target_details(target, identity):
     browser, group, service = parse_target_parts(target)
+    acct_idx = parse_target_account_index(target)
     info = {"browser": browser, "service": service, "origin": ORIGINS[service], "identity": identity}
     if group is not None:
         info["group"] = group
+    if acct_idx is not None:
+        info["account_index"] = acct_idx
     return info
 
 
@@ -494,7 +525,7 @@ def allocate_free_groups(count):
 
 def normalize_subtask_entry(repo, target, entry, default_concise=True, shared_attachments=None):
     norm_target = normalize_target(target)
-    if norm_target not in TARGETS:
+    if not is_valid_target(norm_target, send_only=False):
         raise HandoffError(f"Unsupported browser target in subtask: {target}")
     root = repo.root.resolve()
     base_attachments = [
@@ -521,6 +552,8 @@ def normalize_subtask_entry(repo, target, entry, default_concise=True, shared_at
     normalized = {"question": question}
     if entry.get("concise", default_concise):
         normalized["concise"] = True
+    if entry.get("account_index") is not None:
+        normalized["account_index"] = int(entry["account_index"])
     for key in ("role", "acceptance"):
         val = entry.get(key)
         if val is not None:
@@ -792,6 +825,8 @@ def add_targets(repo, path, state, selected, current_accounts, subtasks=None, sh
                     entry["subtask"] = subtasks[target]
                     if subtasks[target].get("attachments"):
                         entry["attachments"] = subtasks[target]["attachments"]
+                    if subtasks[target].get("account_index") is not None and entry.get("account_index") is None:
+                        entry["account_index"] = int(subtasks[target]["account_index"])
                 elif shared_attachments:
                     entry["attachments"] = shared_attachments
                 targets[target] = entry
@@ -1036,6 +1071,8 @@ def chrome_bg_send(slot):
         "end_marker": slot.get("end_marker") or "",
         "strict_end_marker": bool(slot.get("strict_end_marker", False)),
     }
+    if slot.get("account_index") is not None:
+        payload["account_index"] = int(slot["account_index"])
     if wire_attachments:
         payload["attachments"] = wire_attachments
 
@@ -1588,12 +1625,12 @@ def collect(repo, args):
             targets = list(dict.fromkeys(requested_targets))
             for t in targets:
                 selected_target(state, t)
-                if t not in SEND_TARGETS:
+                if not is_valid_target(t, send_only=True):
                     raise HandoffError(f"Target {t} uses manual/embedded browser; use import-reply instead.")
         else:
             targets = [
                 t for t, slot in state["targets"].items()
-                if t in SEND_TARGETS and target_round_status(slot, explicit_round or target_active_round(slot)) == "sent"
+                if is_valid_target(t, send_only=True) and target_round_status(slot, explicit_round or target_active_round(slot)) == "sent"
             ]
             if not targets:
                 raise HandoffError("No sent Chrome targets found to collect for this job.")
@@ -1786,7 +1823,7 @@ def import_reply(repo, args):
 
 def followup(repo, args):
     target = normalize_target(args.target)
-    if target not in SEND_TARGETS:
+    if not is_valid_target(target, send_only=True):
         raise HandoffError("Automated in-thread follow-up requires a Chrome Group (1-8) target.")
     question = args.question if args.brief is None else Path(args.brief).read_text(encoding="utf-8-sig")
     question = question.replace("\r\n", "\n").strip()
@@ -1913,7 +1950,7 @@ def followup(repo, args):
 
 def reconcile(repo, args):
     target = normalize_target(args.target)
-    if target not in SEND_TARGETS:
+    if not is_valid_target(target, send_only=True):
         raise HandoffError("Reconcile supports Chrome Group (1-8) targets.")
     with planned_job(repo, args.job_id) as (_job, _state_path, state):
         slot = selected_target(state, target)
@@ -2092,7 +2129,7 @@ def default_targets(targets=None, clear=False):
         return []
     if targets is not None:
         selected = list(dict.fromkeys(normalize_target(item) for item in targets))
-        if not selected or any(item not in SEND_TARGETS for item in selected):
+        if not selected or any(not is_valid_target(item, send_only=True) for item in selected):
             raise HandoffError("Select at least one supported Chrome Group (1-8) target.")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         save_job(path, {"current_account_targets": selected})
@@ -2101,15 +2138,15 @@ def default_targets(targets=None, clear=False):
         return []
     data = json.loads(path.read_text(encoding="utf-8"))
     selected = data.get("current_account_targets") if isinstance(data, dict) else None
-    if not isinstance(selected, list) or any(normalize_target(item) not in SEND_TARGETS for item in selected):
+    if not isinstance(selected, list) or any(not is_valid_target(item, send_only=True) for item in selected):
         raise HandoffError("Invalid browser defaults. Set the destinations again.")
     return list(dict.fromkeys(normalize_target(item) for item in selected))
 
 
 def send(repo, args):
     _, subtasks, shared_attachments = parse_subtasks(repo, args)
-    if any(t not in SEND_TARGETS for t in subtasks):
-        unsupported = [t for t in subtasks if t not in SEND_TARGETS]
+    if any(not is_valid_target(t, send_only=True) for t in subtasks):
+        unsupported = [t for t in subtasks if not is_valid_target(t, send_only=True)]
         raise HandoffError("Send supports Chrome Group (1-8) targets; unsupported: " + ", ".join(unsupported))
 
     explicit = [normalize_target(t) for t in (args.target or [])]
@@ -2280,8 +2317,12 @@ def main():
 
     commands.add_parser("doctor", help="Check Chrome background extension bridge readiness (Tab Groups 1-8)")
 
-    csetup = commands.add_parser("chrome-setup", help="Install the Chrome Native Messaging host manifest for background Tab Groups 1-8")
+    csetup = commands.add_parser("chrome-setup", help="Install Native Messaging host and optional Chrome Web Store External Extensions pre-install JSON")
     csetup.add_argument("--extension-id", action="append", help="Optional extra Chrome extension ID to authorize")
+    csetup.add_argument("--store-extension-id", help="Published 32-char Chrome Web Store extension ID for official External Extensions pre-install")
+
+    ccws = commands.add_parser("chrome-cws-pack", help="Build a Chrome Web Store compliant .zip package (strips dev 'key', validates 128px PNG icon)")
+    ccws.add_argument("--out", type=Path, default=Path.cwd() / "Web-Handoff-Chrome-Web-Store.zip", help="Output .zip path")
 
     claunch = commands.add_parser(
         "chrome-launch",
@@ -2439,7 +2480,17 @@ def main():
             print(json.dumps({"targets": default_targets(args.target, args.clear)}))
             return 0
         if args.command == "chrome-setup":
-            print(json.dumps(chrome_bridge.install_native_host(extension_ids=args.extension_id), ensure_ascii=False))
+            store_id = chrome_bridge.configured_store_extension_id(args.store_extension_id)
+            if store_id:
+                res = chrome_bridge.install_external_extension(store_extension_id=store_id)
+                if args.extension_id:
+                    chrome_bridge.install_native_host(extension_ids=args.extension_id, store_extension_id=store_id)
+            else:
+                res = chrome_bridge.install_native_host(extension_ids=args.extension_id)
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+        if args.command == "chrome-cws-pack":
+            print(json.dumps(chrome_bridge.build_cws_package(args.out), ensure_ascii=False))
             return 0
         if args.command == "chrome-launch":
             res = chrome_launcher.launch_chrome(
