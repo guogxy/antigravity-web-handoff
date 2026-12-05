@@ -103,7 +103,10 @@ class ChromeBackgroundBridgeTests(unittest.TestCase):
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data["name"], chrome_bridge.HOST_NAME)
         self.assertEqual(data["type"], "stdio")
-        self.assertEqual(data["allowed_origins"], [f"chrome-extension://{chrome_bridge.EXTENSION_ID}/"])
+        expected_origins = [f"chrome-extension://{chrome_bridge.EXTENSION_ID}/"]
+        if chrome_bridge.STORE_EXTENSION_ID:
+            expected_origins.append(f"chrome-extension://{chrome_bridge.STORE_EXTENSION_ID}/")
+        self.assertEqual(data["allowed_origins"], expected_origins)
         self.assertTrue(os.access(data["path"], os.X_OK))
         self.assertEqual(info["extension_id"], chrome_bridge.EXTENSION_ID)
 

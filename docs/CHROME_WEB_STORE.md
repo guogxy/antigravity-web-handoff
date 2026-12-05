@@ -29,12 +29,15 @@ python3 skills/web-handoff/scripts/browser_handoff.py chrome-cws-pack --out ./di
 - **Remote Code（远程代码）**：选择 **No, I am not using remote code**（所有脚本均打包在扩展本地）。
 - **Visibility（可见性）**：可先选 **Unlisted（不公开列表）** 快速上线，确认稳定后再改 Public。
 
-## 3. 上架通过后回填 Store Extension ID（解锁所有用户的官方一键预装）
+## 3. 官方 Store Extension ID（已回填，审核通过即解锁官方一键预装）
 
-审核通过后，从商店页 URL（`https://chromewebstore.google.com/detail/<32位Store_ID>`）复制 32 位扩展 ID，填入 `skills/web-handoff/scripts/chrome_bridge.py` 中的 `STORE_EXTENSION_ID`（或临时用环境变量 `WEB_HANDOFF_STORE_EXTENSION_ID` / 参数 `--store-extension-id <ID>`）：
+- **官方 Chrome Web Store 扩展 ID**：`bappkkfpnipliadlfgegnfkpbllpedgg`
+- **商店直达链接（审核通过后生效）**：`https://chromewebstore.google.com/detail/bappkkfpnipliadlfgegnfkpbllpedgg`
+
+该 32 位 ID 已默认写入 `skills/web-handoff/scripts/chrome_bridge.py` 的 `STORE_EXTENSION_ID`（仍可用环境变量 `WEB_HANDOFF_STORE_EXTENSION_ID` 或参数 `--store-extension-id <ID>` 覆盖）：
 
 ```sh
-python3 skills/web-handoff/scripts/browser_handoff.py chrome-setup --store-extension-id <32位Store_ID>
+python3 skills/web-handoff/scripts/browser_handoff.py chrome-setup
 ```
 
 该命令会自动完成两件事（100% Chrome 官方文档支持）：

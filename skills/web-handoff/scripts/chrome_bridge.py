@@ -15,8 +15,8 @@ import zipfile
 
 HOST_NAME = "com.guogxy.web_handoff"
 EXTENSION_ID = "genidmiddabpgloobhfdnkgdjegobkgc"
-# Fill this 32-char Chrome Web Store ID after publishing to CWS (or set WEB_HANDOFF_STORE_EXTENSION_ID).
-STORE_EXTENSION_ID = ""
+# Official 32-char Chrome Web Store ID (can still be overridden via WEB_HANDOFF_STORE_EXTENSION_ID).
+STORE_EXTENSION_ID = "bappkkfpnipliadlfgegnfkpbllpedgg"
 CWS_UPDATE_URL = "https://clients2.google.com/service/update2/crx"
 EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
 GROUP_NUMBERS = ("1", "2", "3", "4", "5", "6", "7", "8")
@@ -164,6 +164,10 @@ def build_cws_package(out_path, extension_dir=None):
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     if manifest.get("manifest_version") != 3:
         raise ValueError("Chrome Web Store requires Manifest V3.")
+    if len(str(manifest.get("name") or "")) > 75:
+        raise ValueError("Chrome Web Store requires manifest.json['name'] to be <= 75 characters.")
+    if len(str(manifest.get("description") or "")) > 132:
+        raise ValueError("Chrome Web Store requires manifest.json['description'] to be <= 132 characters.")
 
     icons = manifest.get("icons") or {}
     icon128 = icons.get("128")
