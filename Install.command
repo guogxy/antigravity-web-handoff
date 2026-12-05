@@ -85,7 +85,7 @@ fi
 chmod +x "$destination/skills/$skill_name/scripts/chrome_native_host.py"
 python3 "$destination/skills/$skill_name/scripts/browser_handoff.py" chrome-setup >/dev/null
 
-echo 'Web Handoff v2.0.0 已安装（含 Antigravity 图形工作台与 Chrome Native Messaging 桥接）。'
+echo 'Web Handoff v2.1.0 已安装（含 Antigravity 事件驱动图形工作台与 Chrome Native Messaging 桥接）。'
 echo "首次启用后台 1-8 标签页组：在 Antigravity 打开侧边栏「+ → Web Handoff」点击「打开扩展目录与 Chrome」，"
 echo "或在 chrome://extensions 开启开发者模式后拖入："
 echo "  $destination/skills/$skill_name/chrome-extension"

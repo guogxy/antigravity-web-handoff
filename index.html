@@ -87,7 +87,7 @@ footer { margin-top: 44px; font-size: 13.5px; color: var(--mute); display: flex;
 <nav class="topbar">
   <div class="brand">
     <span>Web Handoff</span>
-    <span class="badge">v2.0.0</span>
+    <span class="badge">v2.1.0</span>
   </div>
   <div class="lang-switch" role="group" aria-label="Language">
     <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="true">中文</button>
@@ -108,10 +108,10 @@ footer { margin-top: 44px; font-size: 13.5px; color: var(--mute); display: flex;
     <span class="lang-ja">Antigravity のグラフィカル MCP App と Chrome MV3 拡張（1–8 番色分けタブグループ）を統合。フォーカスを奪わずに Gemini・ChatGPT・Grok へ並列送信し、スクショや 16KB 超の大容量ファイルをネイティブ添付して検証済み差分パッチを回収します。</span>
   </p>
   <div class="cta-row">
-    <a class="btn primary" href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v2.0.0/Web-Handoff-macOS.zip">
-      <span class="lang-zh">下载 v2.0.0（macOS）</span>
-      <span class="lang-en">Download v2.0.0 (macOS)</span>
-      <span class="lang-ja">v2.0.0 をダウンロード（macOS）</span>
+    <a class="btn primary" href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v2.1.0/Web-Handoff-macOS.zip">
+      <span class="lang-zh">下载 v2.1.0（macOS）</span>
+      <span class="lang-en">Download v2.1.0 (macOS)</span>
+      <span class="lang-ja">v2.1.0 をダウンロード（macOS）</span>
     </a>
     <a class="btn" href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">
       <span class="lang-zh">查看使用手册</span>
@@ -158,11 +158,11 @@ footer { margin-top: 44px; font-size: 13.5px; color: var(--mute); display: flex;
     </p>
   </article>
   <article class="card">
-    <h3><span class="lang-zh">真并发 &amp; 极致省额闭环</span><span class="lang-en">Parallel &amp; Quota-Saving Closed Loop</span><span class="lang-ja">真の並列実行とクォータ節約</span></h3>
+    <h3><span class="lang-zh">事件驱动异步回收 + 结尾特定词收尾</span><span class="lang-en">Event-Driven Async Watch &amp; End Markers</span><span class="lang-ja">イベント駆動回収と終了マーカー確定</span></h3>
     <p>
-      <span class="lang-zh">本地行号切片（0 Antigravity 额度）+ <code>--compact</code> 压缩为单次调用 + 本地 <code>summary.md</code> 摘要 + 失败自动原会话追问。</span>
-      <span class="lang-en">Local line-range slicing (0 Antigravity tokens), single-shot <code>--compact</code> summaries, and targeted Round 2+ in-thread follow-ups on test failure.</span>
-      <span class="lang-ja">ローカル行範囲スライス、単発 <code>--compact</code> 要約、テスト失敗時の同スレッド自動追問でトークン消費を大幅削減。</span>
+      <span class="lang-zh">派单秒返不阻塞，页面侧 <code>MutationObserver</code> 监测结尾暗号后自动落盘并毫秒唤醒，彻底告别轮询超时与思考停顿截断。</span>
+      <span class="lang-en">Non-blocking dispatch with page-side <code>MutationObserver</code> watching per-turn end markers — auto-saves to disk and wakes instantly with zero polling timeout.</span>
+      <span class="lang-ja">非同期送信と <code>MutationObserver</code> による終了マーカー検知で自動保存・即時通知。長時間思考モデルでもタイムアウトなし。</span>
     </p>
   </article>
 </section>

@@ -612,6 +612,246 @@ console.log('NODE_ATTACH_OK');
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertIn("NODE_ATTACH_OK", res.stdout)
 
+    def test_event_driven_push_auto_ingests_and_wakes_wait_immediately_without_dom_polling(self):
+        ext_to_host_r, ext_to_host_w = os.pipe()
+        host_to_ext_r, host_to_ext_w = os.pipe()
+        sock_path = self.root / "xdg" / "web-handoff" / "bridges" / "host-77777.sock"
+
+        host = chrome_native_host.NativeMessagingHost(
+            stdin_buf=os.fdopen(ext_to_host_r, "rb", buffering=0),
+            stdout_buf=os.fdopen(host_to_ext_w, "wb", buffering=0),
+            sock_path=sock_path,
+        )
+        host_thread = threading.Thread(target=host.run, daemon=True)
+        host_thread.start()
+
+        observed = {"collect_calls": 0, "sent_end_marker": None, "sent_repo_root": None}
+
+        def fake_ext():
+            write_native_frame(ext_to_host_w, {"event": "hello", "extension_id": chrome_bridge.EXTENSION_ID, "version": "2.1.0"})
+            while True:
+                msg = read_native_frame(host_to_ext_r)
+                if msg is None:
+                    break
+                req_id = msg.get("request_id")
+                action = msg.get("action")
+                if action in ("ping", "status"):
+                    payload = {"connected": True, "extension_id": chrome_bridge.EXTENSION_ID, "extension_version": "2.1.0", "window_count": 1, "groups": {}}
+                elif action == "send":
+                    observed["sent_end_marker"] = msg.get("end_marker")
+                    observed["sent_repo_root"] = msg.get("repo_root")
+                    payload = {
+                        "target": msg["target"],
+                        "group": msg["group"],
+                        "tab_id": 601,
+                        "chat_url": "https://gemini.google.com/app/push-test",
+                        "round": 1,
+                        "watching": True,
+                        "outcome": "sent",
+                        "identity": "u@example.invalid",
+                        "receipt": "Sent and watching for end marker.",
+                    }
+                elif action == "collect":
+                    observed["collect_calls"] += 1
+                    payload = {"target": msg["target"], "group": msg["group"], "outcome": "generating", "detail": "Still generating"}
+                else:
+                    payload = {"outcome": "error"}
+                write_native_frame(ext_to_host_w, {"request_id": req_id, "ok": True, "payload": payload})
+
+        ext_thread = threading.Thread(target=fake_ext, daemon=True)
+        ext_thread.start()
+        try:
+            for _ in range(40):
+                if sock_path.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(sock_path.exists())
+
+            # 1. Non-blocking async send (no --collect!) returns immediately with watching=True
+            sent = self.cli(
+                "send",
+                "--repo", str(self.repo),
+                "--target", "1/gemini",
+                "--question", "Check cache concurrency",
+                "--end-marker", "【全部完成】",
+                "--strict-end-marker",
+                "--current-accounts",
+                "--compact",
+            )
+            self.assertTrue(sent["all_sent"])
+            self.assertTrue(sent["watching"])
+            self.assertEqual(observed["sent_end_marker"], "【全部完成】")
+            job_id = sent["job_id"]
+
+            # 2. Launch event-driven `wait` in parallel, then push watch_event 350ms later!
+            wait_holder = {}
+            def run_wait():
+                t0 = time.monotonic()
+                wait_holder["res"] = self.cli("wait", "--repo", str(self.repo), "--job-id", job_id, "--timeout", "15", "--compact")
+                wait_holder["elapsed"] = time.monotonic() - t0
+
+            wt = threading.Thread(target=run_wait)
+            wt.start()
+            time.sleep(0.35)
+            write_native_frame(
+                ext_to_host_w,
+                {
+                    "event": "watch_event",
+                    "repo_root": observed["sent_repo_root"],
+                    "job_id": job_id,
+                    "target": "chrome/1/gemini",
+                    "group": "1",
+                    "round": 1,
+                    "tab_id": 601,
+                    "chat_url": "https://gemini.google.com/app/push-test",
+                    "outcome": "collected",
+                    "completion_reason": "end-marker",
+                    "end_marker_matched": True,
+                    "identity": "u@example.invalid",
+                    "reply_markdown": "已完成修复：\n\n```diff\n--- a/cache.swift\n+++ b/cache.swift\n@@ -1 +1 @@\n-let count = 2\n+let count = 1\n```\n",
+                    "reply_format": "dom-markdown",
+                    "receipt": "End marker 【全部完成】 matched!",
+                },
+            )
+            wt.join(timeout=8)
+            self.assertFalse(wt.is_alive())
+            self.assertTrue(wait_holder["res"]["all_collected"])
+            self.assertTrue(wait_holder["res"]["targets"]["chrome/1/gemini"]["end_marker_matched"])
+            self.assertLess(wait_holder["elapsed"], 5.0)
+            self.assertEqual(len(wait_holder["res"]["applicable_patches"]), 1)
+        finally:
+            try:
+                os.close(ext_to_host_w)
+            except OSError:
+                pass
+            host.shutdown()
+            try:
+                os.close(host_to_ext_r)
+            except OSError:
+                pass
+            host_thread.join(timeout=3)
+            ext_thread.join(timeout=3)
+            for stream in (host.stdin_buf, host.stdout_buf):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def test_dom_driver_end_marker_stripping_blocker_and_watcher_in_node(self):
+        script = r"""
+const assert = require('assert');
+const d = require(process.argv[1]);
+
+const marker = '[[WH_END:1234abcd-r1]]';
+
+// 1. End marker matching handles plain, bold, backtick, inline tail, and Chinese custom markers
+assert.strictEqual(d.hasTrailingEndMarker('正文结束\n\n[[WH_END:1234abcd-r1]]', marker), true);
+assert.strictEqual(d.hasTrailingEndMarker('正文结束\n**[[WH_END:1234abcd-r1]]**', marker), true);
+assert.strictEqual(d.hasTrailingEndMarker('正文结束\n`[[WH_END:1234abcd-r1]]`', marker), true);
+assert.strictEqual(d.hasTrailingEndMarker('正文结束 [[WH_END:1234abcd-r1]]', marker), true);
+assert.strictEqual(d.hasTrailingEndMarker('正文结束\n【回答完毕】。', '【回答完毕】'), true);
+// Must NOT trigger when marker was only quoted early in the message while still writing later paragraphs!
+assert.strictEqual(
+  d.hasTrailingEndMarker('我会在最后输出 [[WH_END:1234abcd-r1]]\n第一段\n第二段\n第三段还在继续写', marker),
+  false
+);
+
+// 2. Clean stripping removes only the trailing marker without damaging body
+assert.strictEqual(d.stripEndMarker('修复完成。\n\n**[[WH_END:1234abcd-r1]]**', marker), '修复完成。');
+assert.strictEqual(d.stripEndMarker('修复完成。\n【回答完毕】', '【回答完毕】'), '修复完成。');
+
+// 3. detectPageBlocker detects CAPTCHA iframe and rate-limit alert banners
+const captchaDoc = {
+  querySelector(sel) {
+    if (sel.includes('turnstile')) return { nodeType: 1, hidden: false };
+    return null;
+  },
+  querySelectorAll() { return []; }
+};
+const blk1 = d.detectPageBlocker('chatgpt', captchaDoc);
+assert.ok(blk1 && blk1.blocked && blk1.reason === 'captcha');
+
+const rateDoc = {
+  querySelector() { return null; },
+  querySelectorAll(sel) {
+    if (sel.includes('alert')) return [{ nodeType: 1, hidden: false, innerText: 'Too many requests, please try later' }];
+    return [];
+  }
+};
+const blk2 = d.detectPageBlocker('chatgpt', rateDoc);
+assert.ok(blk2 && blk2.blocked && blk2.reason === 'rate-limit');
+
+// 4. startTurnWatcher fires asynchronously once end marker appears & stops cleanly
+let assistantText = '正在输出第一段...';
+let streaming = true;
+const userEl = {
+  nodeType: 1,
+  getAttribute(k) { return k === 'data-message-author-role' ? 'user' : null; },
+  get innerText() { return 'Job ID: web-1 Target: chrome/1/chatgpt\n\nHi'; },
+  closest() { return { querySelectorAll() { return []; } }; },
+  querySelector() { return null; }
+};
+const asstEl = {
+  nodeType: 1,
+  getAttribute(k) { return k === 'data-message-author-role' ? 'assistant' : null; },
+  get innerText() { return assistantText; },
+  get textContent() { return assistantText; },
+  childNodes: [],
+  closest() { return { querySelectorAll() { return []; } }; },
+  querySelector() { return null; }
+};
+const mockDoc = {
+  body: { nodeType: 1 },
+  querySelector(sel) {
+    if (sel === '[data-testid="profile-button"]') return { nodeType: 1, innerText: 'Me', getAttribute() { return null; } };
+    if (sel.includes('stop-button')) return streaming ? { nodeType: 1, hidden: false } : null;
+    return null;
+  },
+  querySelectorAll(sel) {
+    if (sel === '[data-message-author-role]') return [userEl, asstEl];
+    return [];
+  }
+};
+
+const emitted = [];
+d.startTurnWatcher(
+  {
+    watchKey: 'w1',
+    service: 'chatgpt',
+    jobId: 'web-1',
+    target: 'chrome/1/chatgpt',
+    group: '1',
+    round: 1,
+    endMarker: marker,
+    strictEndMarker: true,
+    markerSettleMs: 80,
+    doc: mockDoc
+  },
+  (evt) => emitted.push(evt)
+);
+
+assert.strictEqual(emitted.length, 0);
+// Simulate finishing with end marker
+setTimeout(() => {
+  assistantText = '最终结论如下。\n\n' + marker;
+  streaming = false;
+}, 100);
+
+setTimeout(() => {
+  // Wait for heartbeat/settle to fire in mock without real DOM MutationObserver
+  assert.strictEqual(emitted.length, 1, 'Expected 1 emitted event, got ' + emitted.length);
+  assert.strictEqual(emitted[0].outcome, 'collected');
+  assert.strictEqual(emitted[0].end_marker_matched, true);
+  assert.strictEqual(emitted[0].completion_reason, 'end-marker');
+  assert.strictEqual(emitted[0].reply_markdown, '最终结论如下。');
+  console.log('NODE_END_MARKER_WATCHER_OK');
+  process.exit(0);
+}, 3200);
+"""
+        res = subprocess.run([find_node(), "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
+        self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+        self.assertIn("NODE_END_MARKER_WATCHER_OK", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

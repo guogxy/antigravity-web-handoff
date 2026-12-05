@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 
@@ -99,6 +101,7 @@ class McpAppServerTests(unittest.TestCase):
 
         for app_tool in (
             "app_get_dashboard",
+            "app_wait_update",
             "app_stage_attachment",
             "app_open_chrome_installer",
             "app_apply_patch",
@@ -173,6 +176,38 @@ class McpAppServerTests(unittest.TestCase):
         )["structuredContent"]
         self.assertTrue(reverted["ok"], reverted)
         self.assertEqual(target_file.read_text(encoding="utf-8"), "VAL = 1\n")
+
+        # 3. app_wait_update wakes immediately when background ingest updates browser.json
+        job_id = "web-" + "a" * 24
+        state_file = repo / ".git" / "web-handoff" / "jobs" / job_id / "browser.json"
+        state_file.write_text(
+            json.dumps({"schema_version": 1, "job_id": job_id, "base_sha": "abc", "question": "q", "targets": {}}),
+            encoding="utf-8",
+        )
+        initial_ms = state_file.stat().st_mtime * 1000
+
+        def touch_later():
+            time.sleep(0.25)
+            state_file.write_text(
+                json.dumps({"schema_version": 1, "job_id": job_id, "base_sha": "abc", "question": "updated", "targets": {}}),
+                encoding="utf-8",
+            )
+
+        t0 = time.monotonic()
+        bg = threading.Thread(target=touch_later)
+        bg.start()
+        wait_res = self.rpc(
+            13,
+            "tools/call",
+            {
+                "name": "app_wait_update",
+                "arguments": {"repo_path": str(repo), "job_id": job_id, "since_ms": initial_ms, "timeout_ms": 8000},
+            },
+        )["structuredContent"]
+        bg.join(timeout=3)
+        self.assertTrue(wait_res["changed"], wait_res)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(wait_res["dashboard"]["jobs"][0]["question"], "updated")
 
 
 if __name__ == "__main__":

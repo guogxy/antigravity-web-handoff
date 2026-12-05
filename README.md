@@ -1,4 +1,4 @@
-# Web Handoff for Antigravity (`v2.0.0`)
+# Web Handoff for Antigravity (`v2.1.0`)
 
 专为 **Antigravity** 打造的极简多网页 AI 协同插件：**Antigravity 图形化工作台（MCP App）** + **Chrome MV3 1–8 编号彩色标签页组后台扩展**。
 
@@ -8,7 +8,10 @@
 
 - **极简双屏图形化工作台（MCP App）**：内置 Antigravity 侧边栏 `+ → Web Handoff` 与左侧全屏入口，原生适配深浅主题：
   - **工作台**：1–8 彩色分组卡片（点选参与派单、切换模型、一键预建/折叠/切入）+ 需求输入框（支持 **`Cmd+V` 直接粘贴截图**、**拖拽文件**或点击 **`📎 截图 / 文件`** 按钮）。
-  - **结果与补丁**：派单后每 3 秒后台自动轮询刷新，支持 `summary.md` 省额汇总预览、Diff 语法高亮、**一键应用 / 撤销候选补丁**、原会话多轮追问及本地验证闭环。
+  - **结果与补丁**：基于事件推送的无限时长后台守候（无 135 秒轮询超时，即使关闭工作台也会自动落盘），支持结束词确认标识、限流/人机验证一键「切入处理」、`summary.md` 省额汇总预览、Diff 语法高亮与**一键应用 / 撤销候选补丁**。
+- **事件驱动异步回收 + 结尾特定词精准收尾（彻底告别短轮询卡顿与思考停顿截断）**：
+  - 派单默认在末尾追加每轮唯一结束暗号（如 `[[WH_END:a1b2c3d4-r1]]`，支持 `--end-marker` 自定义与 `--strict-end-marker` 严格模式），助手输出完毕命中即 350ms 内确认收尾并自动从保存的 Markdown 中剥离。
+  - 扩展挂载页面侧 `MutationObserver` + `autoDiscardable: false` 防休眠，完成后通过 Native Messaging 主动推送给本地守护进程自动落盘与预检 diff，CLI 提供零轮询 `wait` 命令与非阻塞 `send`，长思考模型（Pro / Deep Research）不再卡死主会话。
 - **原生后台附件上传（彻底解决截图与 >16 KB 长文件截断）**：
   - `chrome_native_host.py` 自动突破 Chrome 1 MiB Native Messaging 单帧上限（500 KB 自动分片、扩展侧无损重组），单文件支持最高 `12 MB`（单轮最多 8 个）。
   - 扩展通过 `DataTransfer` 注入 `<input type="file">` / 合成 `drop` / 合成 `paste` 实现**纯后台零弹窗上传**，并等待预览芯片出现且上传进度条消失后再提交。
@@ -37,4 +40,4 @@
 
 ## English
 
-**Web Handoff v2.0.0** pairs a clean 2-view Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 background extension managing color-coded Tab Groups `1`–`8`. It dispatches subtasks concurrently across signed-in Gemini, ChatGPT, and Grok sessions, supports **native background file uploads** (screenshots via `Cmd+V`/drag-drop, PDFs, and automatic promotion of `>16 KB` source files over chunked Native Messaging without OS dialogs), slices smaller files by line range (`path:start-end`) at zero Antigravity tokens, collects stable DOM-to-Markdown replies into verified candidate diffs (`git apply --check`) with 1-click apply/revert, and closes the loop with local `verify` runs and in-thread `Round: 2+` follow-ups. [Full Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)
+**Web Handoff v2.1.0** pairs an event-driven 2-view Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 background extension managing color-coded Tab Groups `1`–`8`. It dispatches subtasks asynchronously across signed-in Gemini, ChatGPT, and Grok sessions with **native background file uploads** (screenshots via `Cmd+V`/drag-drop, PDFs, and automatic promotion of `>16 KB` source files over chunked Native Messaging without OS dialogs) and **end-of-response sentinel markers** (`[[WH_END:...]]`, customizable via `--end-marker` / `--strict-end-marker`). Page-side `MutationObserver` watchers with anti-discard tab protection push finished replies automatically to disk (`summary.md` + verified `git apply --check` diffs) and wake `wait` / workbench UI instantaneously without polling timeouts. [Full Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Web Handoff Background Bridge (1-8 Groups)",
   "short_name": "Web Handoff",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Background Chrome Tab Groups (1-8) controller for Antigravity Web Handoff. Runs Gemini, ChatGPT, and Grok tasks with native background file uploads without stealing foreground focus.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqoglAzgkkF7RvbGzU/XAEvfigoAgziwxx8W7bAPRcAyUw9nidfrQgA/SF5h6WMBUtp+20335dM+Nroh9UNZyvR+j2PHf956o1Nb6SgQZmwIGXeJjMUbRPaDzTUONSHiXjGw+a1Ef62Bc3Lt1ILzSIpESp6FcwSfTs3I6YaBaf+yPG9IQwncQ7wv8bGUEUETEmBgY/CpFyi1UdjT5gj3NTizGpDPMV3u2wPckEKxpueelhQMl7BntCMLr6lamO75/8N6Sv+hU2dmi+bd7gbc9nURo5ziIJAr+MtjLFILNfNEyLun4AaezpERSqbChzfAH+ZLDNhkQ3ydSHZs3zQToawIDAQAB",
   "permissions": [

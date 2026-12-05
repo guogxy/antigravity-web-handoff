@@ -258,30 +258,35 @@
     }
 
     // ContentEditable (ProseMirror for ChatGPT, Quill for Gemini).
-    // Method 1: Synthetic DataTransfer paste event (never touches OS clipboard!).
-    try {
-      el.focus({ preventScroll: true });
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      if (typeof DataTransfer !== "undefined" && typeof ClipboardEvent !== "undefined") {
-        const dt = new DataTransfer();
-        dt.setData("text/plain", text);
-        const pasteEvt = new ClipboardEvent("paste", {
-          clipboardData: dt,
-          bubbles: true,
-          cancelable: true,
-        });
-        el.dispatchEvent(pasteEvt);
-      }
-    } catch (_) {}
+    // Note: ChatGPT converts large pasted strings (>6KB) into a pasted.txt attachment chip and clears
+    // the textarea; skip synthetic paste for long ChatGPT prompts so the full text lands directly.
+    const skipPaste = service === "chatgpt" && text.length > 6000;
+    if (!skipPaste) {
+      // Method 1: Synthetic DataTransfer paste event (never touches OS clipboard!).
+      try {
+        el.focus({ preventScroll: true });
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        if (typeof DataTransfer !== "undefined" && typeof ClipboardEvent !== "undefined") {
+          const dt = new DataTransfer();
+          dt.setData("text/plain", text);
+          const pasteEvt = new ClipboardEvent("paste", {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          });
+          el.dispatchEvent(pasteEvt);
+        }
+      } catch (_) {}
 
-    if (draftMatches(readComposerText(el), text)) {
-      return { ok: true };
+      if (draftMatches(readComposerText(el), text)) {
+        return { ok: true };
+      }
     }
 
     // Method 2: execCommand('insertText') in contentEditable
@@ -676,7 +681,7 @@
 
     // Grok / generic fallback by message bubbles
     const generic = Array.from(d.querySelectorAll(".message-bubble, [data-testid='message-bubble']"));
-    generic.forEach((el, idx) => {
+    generic.forEach((el) => {
       const txt = el.innerText || el.textContent || "";
       const isUser = txt.includes("Job ID: ") && txt.includes("Target: ");
       const parent = el.parentElement || el;
@@ -685,14 +690,106 @@
         role: isUser ? "user" : "assistant",
         text: txt,
         contentRoot: el,
-        hasCopyButton: Boolean(copyBtn) || idx > 0,
+        hasCopyButton: Boolean(copyBtn),
       });
     });
     return turns;
   }
 
-  function inspectTurnState(service, jobId, target, round, doc) {
+  function normalizeMarkerCompare(line) {
+    return String(line || "")
+      .trim()
+      .replace(/^[*_`~>\s]+/, "")
+      .replace(/[*_`~.\u3002!\uff01\s]+$/, "")
+      .trim();
+  }
+
+  function hasTrailingEndMarker(text, endMarker) {
+    const marker = String(endMarker || "").trim();
+    if (!marker) return false;
+    const markerNorm = normalizeMarkerCompare(marker);
+    if (!markerNorm) return false;
+    const lines = normalizeNewlines(text)
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) return false;
+    const tail = lines.slice(-2);
+    return tail.some((ln) => {
+      if (ln === marker || ln.endsWith(marker)) return true;
+      const cleaned = normalizeMarkerCompare(ln);
+      return cleaned === markerNorm || cleaned.endsWith(markerNorm);
+    });
+  }
+
+  function stripEndMarker(markdown, endMarker) {
+    const marker = String(endMarker || "").trim();
+    const raw = normalizeNewlines(markdown || "").trim();
+    if (!marker || !raw) return raw;
+    const markerNorm = normalizeMarkerCompare(marker);
+    const lines = raw.split("\n");
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (!lines.length) return raw;
+    const last = lines[lines.length - 1];
+    const cleanedLast = normalizeMarkerCompare(last);
+    if (last.trim() === marker || cleanedLast === markerNorm) {
+      lines.pop();
+    } else if (last.trim().endsWith(marker)) {
+      const idx = last.lastIndexOf(marker);
+      lines[lines.length - 1] = last.slice(0, idx).replace(/[*_`\s]+$/, "");
+    } else if (markerNorm && cleanedLast.endsWith(markerNorm)) {
+      const idx = last.lastIndexOf(markerNorm);
+      if (idx >= 0) {
+        lines[lines.length - 1] = last.slice(0, idx).replace(/[*_`\s]+$/, "");
+      }
+    }
+    return lines.join("\n").trim();
+  }
+
+  function detectPageBlocker(service, doc) {
+    const d = doc || document;
+    // 1. CAPTCHA / human challenge frames (never bypass; report immediately for manual action)
+    const challengeEl = d.querySelector(
+      'iframe[src*="turnstile"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #challenge-running, #cf-challenge-running, .cf-turnstile'
+    );
+    if (challengeEl && isVisible(challengeEl)) {
+      return { blocked: true, reason: "captcha", detail: "Page is showing a human verification / CAPTCHA challenge." };
+    }
+    // 2. Visible error/rate-limit alerts outside normal assistant prose
+    const alerts = Array.from(
+      d.querySelectorAll('[role="alert"], [data-testid="error-turn"], .text-token-text-error, .error-banner, .mat-mdc-snack-bar-label')
+    ).filter(isVisible);
+    const ratePatterns = [
+      "too many requests",
+      "rate limit",
+      "reached your limit",
+      "usage limit",
+      "quota exceeded",
+      "reached the current usage cap",
+      "请求过多",
+      "达到上限",
+      "配额已用完",
+      "超出限制",
+    ];
+    const errPatterns = ["something went wrong", "network error", "there was an error generating", "出错了", "生成失败"];
+    for (const el of alerts) {
+      const txt = norm(el.innerText || el.textContent || "");
+      const low = txt.toLowerCase();
+      if (!low) continue;
+      if (ratePatterns.some((p) => low.includes(p))) {
+        return { blocked: true, reason: "rate-limit", detail: txt.slice(0, 180) };
+      }
+      if (errPatterns.some((p) => low.includes(p))) {
+        return { blocked: true, reason: "site-error", detail: txt.slice(0, 180) };
+      }
+    }
+    return null;
+  }
+
+  function inspectTurnState(service, jobId, target, round, doc, opts) {
+    const endMarker = opts && opts.endMarker ? String(opts.endMarker).trim() : "";
     const turns = findTurns(service, doc);
+    const blocker = detectPageBlocker(service, doc);
     let matchedIndex = -1;
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].role === "user" && turnMatches(turns[i].text, jobId, target, round)) {
@@ -701,20 +798,197 @@
       }
     }
     if (matchedIndex === -1) {
-      return { foundUser: false, hasAssistant: false, hasCopyButton: false, markdown: "", generating: isGenerating(service, doc) };
+      return {
+        foundUser: false,
+        hasAssistant: false,
+        hasCopyButton: false,
+        markdown: "",
+        cleanMarkdown: "",
+        hasEndMarker: false,
+        generating: isGenerating(service, doc),
+        blocker,
+      };
     }
     const next = turns[matchedIndex + 1];
     if (!next || next.role !== "assistant") {
-      return { foundUser: true, hasAssistant: false, hasCopyButton: false, markdown: "", generating: isGenerating(service, doc) };
+      return {
+        foundUser: true,
+        hasAssistant: false,
+        hasCopyButton: false,
+        markdown: "",
+        cleanMarkdown: "",
+        hasEndMarker: false,
+        generating: isGenerating(service, doc),
+        blocker,
+      };
     }
     const md = domToMarkdown(next.contentRoot) || normalizeNewlines(next.text).trim();
+    const cleanMd = endMarker ? stripEndMarker(md, endMarker) : md;
+    const markerMatched = Boolean(endMarker && hasTrailingEndMarker(md, endMarker) && cleanMd.length > 0);
     return {
       foundUser: true,
       hasAssistant: Boolean(md),
       hasCopyButton: Boolean(next.hasCopyButton),
       markdown: md,
+      cleanMarkdown: cleanMd,
+      hasEndMarker: markerMatched,
       generating: isGenerating(service, doc),
+      blocker,
     };
+  }
+
+  function stopTurnWatcher(watchKey) {
+    const map = root.__webHandoffWatchers;
+    if (!map || !map.has(watchKey)) return false;
+    const entry = map.get(watchKey);
+    try {
+      if (entry.observer) entry.observer.disconnect();
+      if (entry.debounceTimer) clearTimeout(entry.debounceTimer);
+      if (entry.settleTimer) clearTimeout(entry.settleTimer);
+      if (entry.heartbeat) clearInterval(entry.heartbeat);
+      if (entry.maxTimer) clearTimeout(entry.maxTimer);
+    } catch (_) {}
+    map.delete(watchKey);
+    return true;
+  }
+
+  function startTurnWatcher(opts, emitFn) {
+    const cfg = opts || {};
+    const watchKey = cfg.watchKey || `${cfg.jobId}:${cfg.target}:${cfg.round || 1}`;
+    if (!root.__webHandoffWatchers) root.__webHandoffWatchers = new Map();
+    stopTurnWatcher(watchKey);
+
+    const endMarker = String(cfg.endMarker || "").trim();
+    const strictEndMarker = Boolean(cfg.strictEndMarker);
+    const fallbackStableMs = Number(cfg.fallbackStableMs || 5000);
+    const markerSettleMs = Number(cfg.markerSettleMs || 350);
+    const maxWatchMs = Number(cfg.maxWatchMs || 3600000);
+    const service = cfg.service;
+    const doc = cfg.doc || document;
+    const emit =
+      typeof emitFn === "function"
+        ? emitFn
+        : (payload) => {
+            if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+              chrome.runtime.sendMessage(payload);
+            }
+          };
+
+    const entry = {
+      observer: null,
+      debounceTimer: null,
+      settleTimer: null,
+      heartbeat: null,
+      maxTimer: null,
+      done: false,
+      lastMarkdown: "",
+      lastChangeAt: Date.now(),
+      markerSeenAt: 0,
+    };
+    root.__webHandoffWatchers.set(watchKey, entry);
+
+    function finish(payload) {
+      if (entry.done) return;
+      entry.done = true;
+      stopTurnWatcher(watchKey);
+      try {
+        emit({
+          type: "web-handoff-watch-event",
+          watch_key: watchKey,
+          job_id: cfg.jobId,
+          target: cfg.target,
+          group: cfg.group,
+          round: Number(cfg.round || 1),
+          chat_url: typeof location !== "undefined" ? location.href : "",
+          ...payload,
+        });
+      } catch (_) {}
+    }
+
+    function evaluate() {
+      if (entry.done) return;
+      const acct = detectAccount(service, cfg.expectedIdentity || null, doc);
+      if (!acct.ok && acct.error && acct.error.includes("sign-in")) {
+        finish({ outcome: "blocked", block_reason: "login", detail: acct.error });
+        return;
+      }
+
+      const turn = inspectTurnState(service, cfg.jobId, cfg.target, cfg.round || 1, doc, { endMarker });
+      if (turn.blocker && turn.blocker.blocked) {
+        finish({ outcome: "blocked", block_reason: turn.blocker.reason, detail: turn.blocker.detail });
+        return;
+      }
+      if (!turn.foundUser) return;
+
+      const now = Date.now();
+      if (turn.markdown !== entry.lastMarkdown) {
+        entry.lastMarkdown = turn.markdown;
+        entry.lastChangeAt = now;
+        entry.markerSeenAt = 0;
+      }
+
+      // Fast Path: End-of-response sentinel marker matched cleanly at tail!
+      if (endMarker && turn.hasEndMarker && !turn.generating) {
+        if (!entry.markerSeenAt) entry.markerSeenAt = now;
+        const elapsed = now - entry.markerSeenAt;
+        if (elapsed >= markerSettleMs) {
+          finish({
+            outcome: "collected",
+            completion_reason: "end-marker",
+            end_marker_matched: true,
+            identity: acct.ok ? acct.identity : "",
+            reply_markdown: turn.cleanMarkdown,
+            reply_format: "dom-markdown",
+          });
+          return;
+        }
+        clearTimeout(entry.settleTimer);
+        entry.settleTimer = setTimeout(evaluate, Math.max(50, markerSettleMs - elapsed + 20));
+        return;
+      }
+
+      // Fallback Path (when not in strict end-marker mode): DOM stability + Copy button
+      if (!strictEndMarker && !turn.generating && turn.hasAssistant && turn.cleanMarkdown) {
+        const requiredStable = turn.hasCopyButton ? fallbackStableMs : service === "grok" ? Math.max(fallbackStableMs, 8000) : null;
+        if (requiredStable !== null) {
+          const quietFor = now - entry.lastChangeAt;
+          if (quietFor >= requiredStable) {
+            finish({
+              outcome: "collected",
+              completion_reason: endMarker ? "dom-stable-fallback" : "dom-stable",
+              end_marker_matched: false,
+              identity: acct.ok ? acct.identity : "",
+              reply_markdown: turn.cleanMarkdown,
+              reply_format: "dom-markdown",
+            });
+            return;
+          }
+          clearTimeout(entry.settleTimer);
+          entry.settleTimer = setTimeout(evaluate, Math.max(100, requiredStable - quietFor + 50));
+        }
+      }
+    }
+
+    function scheduleEvaluate() {
+      if (entry.done) return;
+      if (entry.debounceTimer) return;
+      entry.debounceTimer = setTimeout(() => {
+        entry.debounceTimer = null;
+        evaluate();
+      }, 250);
+    }
+
+    const targetRoot = (doc.querySelector && doc.querySelector("main")) || doc.body;
+    if (targetRoot && typeof MutationObserver !== "undefined") {
+      entry.observer = new MutationObserver(scheduleEvaluate);
+      entry.observer.observe(targetRoot, { childList: true, subtree: true, characterData: true });
+    }
+    entry.heartbeat = setInterval(evaluate, 2500);
+    entry.maxTimer = setTimeout(() => stopTurnWatcher(watchKey), maxWatchMs);
+
+    // Run immediate check in case reply already completed before watcher attached.
+    evaluate();
+    return { watching: !entry.done, watchKey };
   }
 
   function base64ToUint8Array(b64) {
@@ -852,7 +1126,12 @@
     isGenerating,
     domToMarkdown,
     findTurns,
+    hasTrailingEndMarker,
+    stripEndMarker,
+    detectPageBlocker,
     inspectTurnState,
+    startTurnWatcher,
+    stopTurnWatcher,
   };
 
   root.__webHandoffDriver = api;

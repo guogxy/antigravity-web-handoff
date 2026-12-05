@@ -28,17 +28,19 @@ const state = {
   question: "",
   contextFiles: "",
   includeDiff: false,
+  endMarker: "",
+  strictEndMarker: false,
   attachments: [],
   viewer: null,
   verifyCmd: "swift test",
   verifyTarget: "",
-  pollingJobId: null,
+  watchingJobId: null,
   canMessageHost: false,
 };
 
-let pollTimer = null;
+let watchSeq = 0;
 let toastTimer = null;
-const app = new App({ name: "Web Handoff", version: "2.0.0" }, {});
+const app = new App({ name: "Web Handoff", version: "2.1.0" }, {});
 
 function fmtBytes(n) {
   if (!n || n < 1024) return `${n || 0} B`;
@@ -158,11 +160,15 @@ function renderMd(md) {
     .join("");
 }
 
-function statusPill(s) {
+function statusPill(s, watchStatus, blockReason) {
+  if (watchStatus === "blocked") {
+    const rMap = { captcha: "需人机验证", "rate-limit": "触发限流", login: "需重新登录", "site-error": "站点报错" };
+    return `<span class="pill err">受阻 · ${esc(rMap[blockReason] || blockReason || "需查看")}</span>`;
+  }
   const map = {
-    sent: ["info", "生成中"],
+    sent: ["info", "后台守候结束词"],
     collected: ["ok", "已回收"],
-    generating: ["warn", "生成中"],
+    generating: ["warn", "后台生成中"],
     uncertain: ["err", "待核对"],
     "not-sent": ["muted", "未发送"],
     pending: ["muted", "待派单"],
@@ -193,6 +199,13 @@ async function refresh(repoPath, jobId, silent = false) {
   if (data && data.chrome) applyDashboard(data);
 }
 
+function jobHasActiveWatchers(job) {
+  if (!job || !job.targets) return false;
+  return Object.values(job.targets).some(
+    (s) => s.status === "sent" && s.reply_status !== "collected" && s.watch_status !== "blocked"
+  );
+}
+
 function applyDashboard(data) {
   state.dash = data;
   if (data.initial_tab && !state._userPickedTab) {
@@ -203,35 +216,57 @@ function applyDashboard(data) {
     state.selectedJobId = data.jobs[0].job_id;
   }
   render();
-}
-
-function stopLivePoll() {
-  clearTimeout(pollTimer);
-  pollTimer = null;
-  state.pollingJobId = null;
-}
-
-function startLivePoll(repoPath, jobId, attemptsLeft = 45) {
-  stopLivePoll();
-  state.pollingJobId = jobId;
-  async function tick() {
-    if (state.pollingJobId !== jobId || attemptsLeft <= 0) {
-      stopLivePoll();
-      render();
-      return;
-    }
-    attemptsLeft--;
-    const res = await callTool("app_collect", { repo_path: repoPath, job_id: jobId, wait: 0 }, true);
-    await refresh(repoPath, jobId, true);
-    if (res && res.result && res.result.all_collected) {
-      stopLivePoll();
-      toast("全部后台分组回复已回收完毕！");
-      render();
-      return;
-    }
-    pollTimer = setTimeout(tick, 3000);
+  const active = (data.jobs || []).find((j) => j.job_id === state.selectedJobId);
+  if (active && jobHasActiveWatchers(active) && state.watchingJobId !== active.job_id && data.selected_repo) {
+    startEventWatch(data.selected_repo, active.job_id, active.updated_ms || 0);
   }
-  pollTimer = setTimeout(tick, 3000);
+}
+
+function stopEventWatch() {
+  watchSeq++;
+  state.watchingJobId = null;
+}
+
+function startEventWatch(repoPath, jobId, initialMtime = 0) {
+  stopEventWatch();
+  const token = ++watchSeq;
+  state.watchingJobId = jobId;
+  render();
+
+  (async () => {
+    let sinceMs = initialMtime;
+    while (token === watchSeq && state.watchingJobId === jobId) {
+      const res = await callTool(
+        "app_wait_update",
+        { repo_path: repoPath, job_id: jobId, since_ms: sinceMs, timeout_ms: 25000 },
+        true
+      );
+      if (token !== watchSeq || state.watchingJobId !== jobId) return;
+      if (!res) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      if (res.updated_ms) sinceMs = res.updated_ms;
+      if (res.changed && res.dashboard) {
+        state.dash = res.dashboard;
+        render();
+        const job = (res.dashboard.jobs || []).find((j) => j.job_id === jobId);
+        if (!job) {
+          stopEventWatch();
+          return;
+        }
+        const entries = Object.values(job.targets || {});
+        const anyBlocked = entries.some((s) => s.watch_status === "blocked" && s.reply_status !== "collected");
+        const stillWatching = jobHasActiveWatchers(job);
+        if (!stillWatching) {
+          stopEventWatch();
+          toast(anyBlocked ? "有分组遇到验证或限流，请点击「切入处理」" : "全部后台分组回复已事件推送回收完毕！");
+          render();
+          return;
+        }
+      }
+    }
+  })();
 }
 
 function renderTop() {
@@ -334,9 +369,15 @@ function renderWorkspace(root) {
         `
           )
           .join("")}
-        <label class="row sub" style="cursor:pointer;">
-          <input type="checkbox" id="chkDiff" ${state.includeDiff ? "checked" : ""} /> 附带当前 Git 未提交改动（git diff HEAD）
-        </label>
+        <input type="text" id="inpEndMarker" value="${esc(state.endMarker)}" placeholder="自定义结尾收尾词（留空自动生成唯一暗号，如 [[WH_END:xxxx-r1]]）" />
+        <div class="row" style="gap:14px;">
+          <label class="row sub" style="cursor:pointer;">
+            <input type="checkbox" id="chkStrictMarker" ${state.strictEndMarker ? "checked" : ""} /> 严格等待结束词才收尾（关闭 5 秒静默回退）
+          </label>
+          <label class="row sub" style="cursor:pointer;">
+            <input type="checkbox" id="chkDiff" ${state.includeDiff ? "checked" : ""} /> 附带未提交改动（git diff HEAD）
+          </label>
+        </div>
       </div>
     `
     : "";
@@ -477,6 +518,8 @@ function renderWorkspace(root) {
       if (p) { await refresh(p); toast("已切换项目"); }
     };
     document.getElementById("inpFiles").oninput = (e) => { state.contextFiles = e.target.value; };
+    document.getElementById("inpEndMarker").oninput = (e) => { state.endMarker = e.target.value; };
+    document.getElementById("chkStrictMarker").onchange = (e) => { state.strictEndMarker = e.target.checked; };
     document.getElementById("chkDiff").onchange = (e) => { state.includeDiff = e.target.checked; };
     root.querySelectorAll("[data-sub]").forEach((inp) => {
       inp.oninput = (e) => { state.slots[inp.dataset.sub].subtask = e.target.value; };
@@ -528,6 +571,8 @@ function renderWorkspace(root) {
       subtasks: hasCustom ? subtasks : undefined,
       shared_context_files: files.length ? files : undefined,
       attachments: state.attachments.length ? state.attachments.map((a) => a.path) : undefined,
+      end_marker: state.endMarker.trim() || undefined,
+      strict_end_marker: state.strictEndMarker,
       include_git_diff: state.includeDiff,
       concise: true,
       collect: false,
@@ -538,9 +583,12 @@ function renderWorkspace(root) {
       state.selectedJobId = res.result.job_id;
       state.tab = "results";
       state._userPickedTab = true;
-      toast("已并发发出，正在每 3 秒自动回收各组结果…");
+      toast("已异步发出！后台扩展正在监听结束词，完成后自动落盘回收");
       await refresh(repo, res.result.job_id);
-      startLivePoll(repo, res.result.job_id);
+      const job = (state.dash && state.dash.jobs || []).find((j) => j.job_id === res.result.job_id);
+      if (job && jobHasActiveWatchers(job)) {
+        startEventWatch(repo, res.result.job_id, job.updated_ms || 0);
+      }
     } else {
       toast((res && res.error) || "派单失败，请先确认 Chrome 后台扩展已连接");
     }
@@ -580,15 +628,16 @@ function renderResults(root) {
               ${s.group ? `<span class="g-num">${esc(s.group)}</span>` : ""}
               <strong class="mono">${esc(tName)}</strong>
               ${s.attachments && s.attachments.length ? `<span class="pill muted" title="${esc(s.attachments.map((a) => a.name).join(", "))}">📎 ${s.attachments.length}</span>` : ""}
-              ${isDone ? `<span class="pill ok">已回收 R${s.reply_round || 1} · ${s.candidate_count || 0} 补丁</span>` : statusPill(s.status)}
+              ${isDone ? `<span class="pill ok">已回收 R${s.reply_round || 1}${s.end_marker_matched ? " · 结束词确认" : ""} · ${s.candidate_count || 0} 补丁</span>` : statusPill(s.status, s.watch_status, s.block_reason)}
             </div>
             <div class="row">
+              ${s.watch_status === "blocked" && s.group ? `<button class="btn xs danger" data-focus-grp="${esc(s.group)}">切入处理</button>` : ""}
               ${s.status === "uncertain" ? `<button class="btn xs" data-rec="${esc(tName)}">核对</button>` : ""}
               ${s.status === "sent" && !isDone ? `<button class="btn xs" data-col="${esc(tName)}">立即回收</button>` : ""}
               ${s.reply_path ? `<button class="btn xs primary" data-view="${esc(tName)}">看回复/补丁</button>` : ""}
             </div>
           </div>
-          ${s.receipt ? `<div class="sub">${esc(s.receipt)}</div>` : ""}
+          ${s.watch_status === "blocked" && s.watch_detail ? `<div class="sub" style="color:var(--err);">${esc(s.watch_detail)}</div>` : s.receipt ? `<div class="sub">${esc(s.receipt)}</div>` : ""}
           ${
             s.status === "sent"
               ? `<div class="row" style="margin-top:7px;">
@@ -652,7 +701,7 @@ function renderResults(root) {
         <section class="card">
           <div class="card-head">
             <div>
-              <div class="sub mono">${esc(active.job_id)} ${state.pollingJobId === active.job_id ? "· 自动轮询中…" : ""}</div>
+              <div class="sub mono">${esc(active.job_id)} ${state.watchingJobId === active.job_id ? "· 后台事件守候中（不限时）" : ""}</div>
               <h3>${esc(active.question)}</h3>
             </div>
             <div class="row">
@@ -680,7 +729,23 @@ function renderResults(root) {
   `;
 
   root.querySelectorAll("[data-job]").forEach((b) => {
-    b.onclick = () => { state.selectedJobId = b.dataset.job; state.viewer = null; render(); };
+    b.onclick = () => {
+      state.selectedJobId = b.dataset.job;
+      state.viewer = null;
+      const picked = jobs.find((j) => j.job_id === state.selectedJobId);
+      if (picked && jobHasActiveWatchers(picked) && dash.selected_repo) {
+        startEventWatch(dash.selected_repo, picked.job_id, picked.updated_ms || 0);
+      } else {
+        stopEventWatch();
+      }
+      render();
+    };
+  });
+  root.querySelectorAll("[data-focus-grp]").forEach((b) => {
+    b.onclick = async () => {
+      await callTool("app_groups_action", { op: "focus", group: b.dataset.focusGrp });
+      toast(`已切入 ${b.dataset.focusGrp} 号分组处理验证/限流`);
+    };
   });
   const sumBtn = document.getElementById("btnSum");
   if (sumBtn && active.summary_path) {
@@ -726,9 +791,12 @@ function renderResults(root) {
       const q = inp ? inp.value.trim() : "";
       if (!q) { toast("请输入追问内容"); return; }
       const r = await callTool("app_followup", { repo_path: dash.selected_repo, job_id: active.job_id, target: t, question: q, collect: false });
-      toast(r && r.ok ? "已发出追问，正在自动轮询回收…" : (r && r.error) || "追问失败");
+      toast(r && r.ok ? "已异步发出追问，后台监听结束词中…" : (r && r.error) || "追问失败");
       await refresh(dash.selected_repo, active.job_id);
-      if (r && r.ok) startLivePoll(dash.selected_repo, active.job_id);
+      if (r && r.ok) {
+        const job = (state.dash && state.dash.jobs || []).find((j) => j.job_id === active.job_id);
+        startEventWatch(dash.selected_repo, active.job_id, (job && job.updated_ms) || 0);
+      }
     };
   });
   const closeV = document.getElementById("btnCloseV");
@@ -763,9 +831,12 @@ function renderResults(root) {
     if (autoFu && !state.verifyTarget) { toast("请先选择失败追问目标"); return; }
     const r = await callTool("app_verify", { repo_path: dash.selected_repo, job_id: active.job_id, target: state.verifyTarget || undefined, cmd_args: parts, auto_followup: autoFu, collect: false });
     const passed = r && r.result && r.result.verification && r.result.verification.passed;
-    toast(passed ? "本地验证通过！" : autoFu ? "验证失败，已自动追问原会话并开启轮询" : "验证失败，已生成精简报错简报");
+    toast(passed ? "本地验证通过！" : autoFu ? "验证失败，已异步追问原会话并开启事件守候" : "验证失败，已生成精简报错简报");
     await refresh(dash.selected_repo, active.job_id);
-    if (!passed && autoFu) startLivePoll(dash.selected_repo, active.job_id);
+    if (!passed && autoFu) {
+      const job = (state.dash && state.dash.jobs || []).find((j) => j.job_id === active.job_id);
+      startEventWatch(dash.selected_repo, active.job_id, (job && job.updated_ms) || 0);
+    }
   }
   document.getElementById("btnVer").onclick = () => runVer(false);
   document.getElementById("btnVerFu").onclick = () => runVer(true);

@@ -110,6 +110,8 @@ PRESERVED_SLOT_KEYS = (
     "identity",
     "subtask",
     "attachments",
+    "end_marker",
+    "watch_state",
     "chat_url",
     "tab_id",
     "transport",
@@ -589,6 +591,12 @@ def parse_subtasks(repo, args):
         if isinstance(data.get("question"), str) and data["question"].strip():
             overall_question = data["question"].replace("\r\n", "\n").strip()
         default_concise = bool(data.get("concise", True))
+        if getattr(args, "end_marker", None) is None and isinstance(data.get("end_marker"), str) and data["end_marker"].strip():
+            args.end_marker = data["end_marker"].strip()
+        if not getattr(args, "strict_end_marker", False) and data.get("strict_end_marker"):
+            args.strict_end_marker = True
+        if not getattr(args, "no_end_marker", False) and data.get("end_marker") == "":
+            args.no_end_marker = True
         shared_files = data.get("shared_context_files") if isinstance(data.get("shared_context_files"), list) else None
         if isinstance(data.get("shared_attachments"), list):
             shared_att_raw = [*data["shared_attachments"], *shared_att_raw]
@@ -667,7 +675,41 @@ def slot_attachments(slot):
     return []
 
 
-def format_prompt(job, target, slot, round_num=1, followup_question=None, followup_attachments=None):
+def default_end_marker(job_id, round_num=1):
+    suffix = str(job_id or "")[-8:] or "00000000"
+    return f"[[WH_END:{suffix}-r{int(round_num or 1)}]]"
+
+
+def resolve_turn_end_marker(job, slot=None, round_num=1, override_marker=None):
+    if override_marker == "":
+        return ""
+    if isinstance(override_marker, str) and override_marker.strip():
+        return override_marker.strip()
+    if job.get("end_marker_mode") == "off":
+        return ""
+    if slot:
+        if isinstance(slot.get("end_marker"), str) and slot["end_marker"].strip():
+            return slot["end_marker"].strip()
+        sub = slot.get("subtask")
+        if isinstance(sub, dict) and isinstance(sub.get("end_marker"), str) and sub["end_marker"].strip():
+            return sub["end_marker"].strip()
+    if isinstance(job.get("end_marker"), str) and job["end_marker"].strip():
+        return job["end_marker"].strip()
+    return default_end_marker(job["job_id"], round_num)
+
+
+def end_marker_instruction(marker):
+    if not marker:
+        return ""
+    return (
+        "When your answer is completely finished, output this exact marker on its own final line "
+        f"(nothing after it): {marker}"
+    )
+
+
+def format_prompt(job, target, slot, round_num=1, followup_question=None, followup_attachments=None, end_marker=None):
+    marker = resolve_turn_end_marker(job, slot=slot, round_num=round_num, override_marker=end_marker)
+    marker_block = f"\n\n{end_marker_instruction(marker)}" if marker else ""
     if round_num >= 2:
         if not followup_question:
             raise HandoffError("Follow-up prompt requires a nonempty question")
@@ -675,7 +717,7 @@ def format_prompt(job, target, slot, round_num=1, followup_question=None, follow
         if followup_attachments:
             names = ", ".join(item["name"] for item in followup_attachments)
             extra = f"\n\nAttached Files: {names}"
-        return f"Job ID: {job['job_id']}\nTarget: {target}\nRound: {round_num}\n\n{followup_question}{extra}\n"
+        return f"Job ID: {job['job_id']}\nTarget: {target}\nRound: {round_num}\n\n{followup_question}{extra}{marker_block}\n"
     if isinstance(slot.get("subtask"), dict):
         body = render_subtask_body(slot["subtask"])
     else:
@@ -684,20 +726,25 @@ def format_prompt(job, target, slot, round_num=1, followup_question=None, follow
         if atts:
             names = ", ".join(item["name"] for item in atts)
             body = f"{body}\n\nAttached Files: {names}"
-    return f"Job ID: {job['job_id']}\nTarget: {target}\n\n{body}\n"
+    return f"Job ID: {job['job_id']}\nTarget: {target}\n\n{body}{marker_block}\n"
 
 
 def target_view(job, target, slot):
     prompt = format_prompt(job, target, slot, round_num=1)
-    return {**slot, "prompt": prompt}
+    marker = resolve_turn_end_marker(job, slot=slot, round_num=1)
+    return {**slot, "end_marker": marker, "prompt": prompt}
 
 
 def job_view(job, state):
     view = {
         "job_id": job["job_id"],
         "base_sha": job["base_sha"],
+        "end_marker_mode": job.get("end_marker_mode", "auto"),
+        "strict_end_marker": bool(job.get("strict_end_marker", False)),
         "targets": {name: target_view(job, name, slot) for name, slot in state["targets"].items()},
     }
+    if job.get("end_marker"):
+        view["end_marker"] = job["end_marker"]
     if state.get("verifications"):
         view["verifications"] = state["verifications"]
     return view
@@ -822,14 +869,21 @@ def start(repo, args, current_accounts=None):
     else:
         material = json.dumps([base_sha, question], ensure_ascii=False).encode("utf-8")
     job_id = "web-" + hashlib.sha256(material).hexdigest()[:24]
+    no_marker = bool(getattr(args, "no_end_marker", False))
+    custom_marker = (getattr(args, "end_marker", None) or "").strip()
+    strict_marker = bool(getattr(args, "strict_end_marker", False))
     web_brief = {
         "schema_version": 1,
         "job_id": job_id,
         "base_sha": base_sha,
         "question": question,
         "created_at": timestamp(),
+        "end_marker_mode": "off" if no_marker else ("custom" if custom_marker else "auto"),
+        "strict_end_marker": strict_marker and not no_marker,
         "targets": {},
     }
+    if custom_marker and not no_marker:
+        web_brief["end_marker"] = custom_marker
     return save_plan(
         repo,
         job_id,
@@ -976,6 +1030,10 @@ def chrome_bg_send(slot):
         "job_id": slot["job_id"],
         "prompt": slot["prompt"],
         "collapse_group": slot.get("collapse_group", True),
+        "watch": slot.get("watch", True),
+        "repo_root": slot.get("repo_root", ""),
+        "end_marker": slot.get("end_marker") or "",
+        "strict_end_marker": bool(slot.get("strict_end_marker", False)),
     }
     if wire_attachments:
         payload["attachments"] = wire_attachments
@@ -1000,6 +1058,7 @@ def chrome_bg_send(slot):
         slot["_captured_tab_id"] = result["tab_id"]
     slot["_captured_group"] = str(result.get("group") or group)
     slot["_captured_transport"] = "chrome-bg"
+    slot["_captured_watching"] = bool(result.get("watching", False))
     return outcome, receipt
 
 
@@ -1016,6 +1075,8 @@ def chrome_bg_collect(slot):
         "round": slot["round"],
         "tab_id": slot.get("tab_id"),
         "chat_url": slot.get("chat_url"),
+        "end_marker": slot.get("end_marker") or "",
+        "strict_end_marker": bool(slot.get("strict_end_marker", False)),
     }
     try:
         result = chrome_bridge.request(payload, group=group, timeout=45.0)
@@ -1035,12 +1096,15 @@ def chrome_bg_collect(slot):
             "markdown": markdown.replace("\r\n", "\n").strip() + "\n",
             "format": result.get("reply_format") or "dom-markdown",
             "receipt": result.get("receipt") or result.get("detail") or "Collected reply from background Chrome tab.",
+            "completion_reason": result.get("completion_reason"),
+            "end_marker_matched": bool(result.get("end_marker_matched")),
             "chat_url": result.get("chat_url") if isinstance(result.get("chat_url"), str) else None,
             "tab_id": result.get("tab_id"),
             "group": str(result.get("group") or group),
         }
     return {
         "outcome": outcome or "error",
+        "block_reason": result.get("block_reason"),
         "detail": result.get("detail") or result.get("receipt") or "Could not collect reply from background Chrome tab.",
         "chat_url": result.get("chat_url") if isinstance(result.get("chat_url"), str) else None,
         "tab_id": result.get("tab_id"),
@@ -1067,6 +1131,10 @@ def chrome_bg_followup(slot):
         "tab_id": slot.get("tab_id"),
         "chat_url": slot.get("chat_url"),
         "prompt": slot["prompt"],
+        "watch": slot.get("watch", True),
+        "repo_root": slot.get("repo_root", ""),
+        "end_marker": slot.get("end_marker") or "",
+        "strict_end_marker": bool(slot.get("strict_end_marker", False)),
     }
     if wire_attachments:
         payload["attachments"] = wire_attachments
@@ -1267,9 +1335,19 @@ def write_job_summary(repo, job_id):
                 applicable_patches.append({"target": target, "path": c["saved_path"], "hint": c.get("target_path_hint")})
             diff_cell = f"{len(clean_diffs)}/{len(cands)} clean" if cands else "0"
             att_cell = str(len(atts)) if atts else "-"
+            watch_st = slot.get("watch_state") or {}
+            reply_cell = latest.get("status") or watch_st.get("status") or "pending"
+            if latest.get("end_marker_matched"):
+                reply_cell = "collected (end-marker)"
+            elif watch_st.get("status") == "blocked":
+                reply_cell = f"blocked ({watch_st.get('block_reason') or 'alert'})"
             lines.append(
-                f"| `{target}` | {slot.get('group') or '-'} | {slot.get('status')} | R{slot.get('latest_round') or 1} | {att_cell} | {latest.get('status') or 'pending'} | {diff_cell} |"
+                f"| `{target}` | {slot.get('group') or '-'} | {slot.get('status')} | R{slot.get('latest_round') or 1} | {att_cell} | {reply_cell} | {diff_cell} |"
             )
+            if watch_st.get("status") == "blocked" and not latest.get("path"):
+                detail_sections.append(
+                    f"### `{target}` — BLOCKED ({watch_st.get('block_reason') or 'alert'})\n- Detail: {watch_st.get('detail') or 'Manual check required in Chrome tab.'}"
+                )
             if latest.get("path") and Path(latest["path"]).is_file():
                 raw_md = Path(latest["path"]).read_text(encoding="utf-8", errors="replace")
                 tldr = extract_tldr(raw_md)
@@ -1299,20 +1377,24 @@ def compact_result(repo, result):
         "summary_path": str(summary_path),
         "applicable_patches": applicable_patches,
     }
-    for flag in ("all_sent", "all_collected"):
+    for flag in ("all_sent", "all_collected", "watching", "has_blocked"):
         if flag in result:
             compact[flag] = result[flag]
     targets_out = {}
     with planned_job(repo, job_id) as (_job, _path, state):
         for target, slot in state["targets"].items():
             latest = slot.get("latest_reply") or {}
+            watch_st = slot.get("watch_state") or {}
             atts = slot_attachments(slot)
             targets_out[target] = {
                 "group": slot.get("group"),
                 "status": slot.get("status"),
                 "round": slot.get("latest_round") or 1,
                 "attachments": [a["name"] for a in atts] if atts else [],
-                "reply_status": latest.get("status") or ((result.get("collected") or result.get("targets") or {}).get(target) or {}).get("status"),
+                "reply_status": latest.get("status") or watch_st.get("status") or ((result.get("collected") or result.get("targets") or {}).get(target) or {}).get("status"),
+                "completion_reason": latest.get("completion_reason"),
+                "end_marker_matched": bool(latest.get("end_marker_matched")) if latest else False,
+                "block_reason": watch_st.get("block_reason") if watch_st.get("status") == "blocked" else None,
                 "reply_path": latest.get("path"),
                 "candidate_count": latest.get("candidate_count", 0),
             }
@@ -1332,7 +1414,20 @@ def digest(repo, args):
     return out
 
 
-def store_collected_reply(repo, job_id, target, round_num, markdown, reply_format, receipt, chat_url=None, tab_id=None, group=None):
+def store_collected_reply(
+    repo,
+    job_id,
+    target,
+    round_num,
+    markdown,
+    reply_format,
+    receipt,
+    chat_url=None,
+    tab_id=None,
+    group=None,
+    completion_reason=None,
+    end_marker_matched=False,
+):
     target = normalize_target(target)
     clean_md = markdown.replace("\r\n", "\n").strip()
     if not clean_md:
@@ -1355,6 +1450,8 @@ def store_collected_reply(repo, job_id, target, round_num, markdown, reply_forma
             "status": "collected",
             "format": reply_format,
             "receipt": receipt,
+            "completion_reason": completion_reason or "dom-stable",
+            "end_marker_matched": bool(end_marker_matched),
             "path": str(round_path),
             "latest_path": str(latest_path),
             "candidates_manifest": str(manifest_path),
@@ -1366,6 +1463,13 @@ def store_collected_reply(repo, job_id, target, round_num, markdown, reply_forma
         replies[str(round_num)] = reply_record
         slot["replies"] = replies
         slot["latest_reply"] = reply_record
+        slot["watch_state"] = {
+            "status": "collected",
+            "round": round_num,
+            "completion_reason": reply_record["completion_reason"],
+            "end_marker_matched": reply_record["end_marker_matched"],
+            "updated_at": timestamp(),
+        }
         if chat_url:
             slot["chat_url"] = chat_url
         if tab_id is not None:
@@ -1376,6 +1480,88 @@ def store_collected_reply(repo, job_id, target, round_num, markdown, reply_forma
         view = job_view(job, state)
     write_job_summary(repo, job_id)
     return reply_record, view
+
+
+def record_watch_alert(repo, job_id, target, round_num, status_name, detail, block_reason=None, chat_url=None, tab_id=None, group=None):
+    target = normalize_target(target)
+    with planned_job(repo, job_id) as (_job, state_path, state):
+        slot = selected_target(state, target)
+        slot["watch_state"] = {
+            "status": status_name,
+            "round": int(round_num or 1),
+            "block_reason": block_reason,
+            "detail": detail or "",
+            "updated_at": timestamp(),
+        }
+        if chat_url:
+            slot["chat_url"] = chat_url
+        if tab_id is not None:
+            slot["tab_id"] = tab_id
+        if group is not None:
+            slot["group"] = group
+        save_job(state_path, state)
+    write_job_summary(repo, job_id)
+
+
+def ingest_event(repo, args):
+    raw = Path(args.event_file).read_text(encoding="utf-8") if getattr(args, "event_file", None) else sys.stdin.read()
+    if not raw or not raw.strip():
+        raise HandoffError("Empty event JSON payload")
+    evt = json.loads(raw)
+    if not isinstance(evt, dict):
+        raise HandoffError("Event payload must be a JSON object")
+    job_id = str(evt.get("job_id") or "").strip()
+    target = normalize_target(evt.get("target") or "")
+    round_num = int(evt.get("round") or 1)
+    outcome = str(evt.get("outcome") or "").strip()
+    if not WEB_JOB_ID.fullmatch(job_id) or not target:
+        raise HandoffError("Event missing valid job_id or target")
+
+    with planned_job(repo, job_id) as (_job, _state_path, state):
+        slot = selected_target(state, target)
+        r_status = target_round_status(slot, round_num)
+        if r_status not in ("sent", "claimed"):
+            return {"job_id": job_id, "target": target, "round": round_num, "ignored": True, "reason": f"round status is {r_status}"}
+        existing = (slot.get("replies") or {}).get(str(round_num))
+        if outcome == "collected" and existing and existing.get("status") == "collected":
+            return {"job_id": job_id, "target": target, "round": round_num, "already_collected": True}
+
+    if outcome == "collected":
+        markdown = str(evt.get("reply_markdown") or "").strip()
+        if not markdown:
+            raise HandoffError("Collected event has empty reply_markdown")
+        entry, _ = store_collected_reply(
+            repo,
+            job_id,
+            target,
+            round_num,
+            markdown,
+            evt.get("reply_format") or "dom-markdown",
+            evt.get("receipt") or f"Event-driven collect from Round {round_num}.",
+            chat_url=evt.get("chat_url") if isinstance(evt.get("chat_url"), str) else None,
+            tab_id=evt.get("tab_id"),
+            group=str(evt["group"]) if evt.get("group") is not None else None,
+            completion_reason=evt.get("completion_reason") or "end-marker",
+            end_marker_matched=bool(evt.get("end_marker_matched")),
+        )
+        return {"job_id": job_id, "target": target, "round": round_num, "ingested": True, "reply": entry}
+
+    if outcome == "blocked":
+        record_watch_alert(
+            repo,
+            job_id,
+            target,
+            round_num,
+            "blocked",
+            evt.get("detail") or "Blocked in background tab.",
+            block_reason=evt.get("block_reason") or "alert",
+            chat_url=evt.get("chat_url") if isinstance(evt.get("chat_url"), str) else None,
+            tab_id=evt.get("tab_id"),
+            group=str(evt["group"]) if evt.get("group") is not None else None,
+        )
+        return {"job_id": job_id, "target": target, "round": round_num, "ingested": True, "status": "blocked"}
+
+    return {"job_id": job_id, "target": target, "round": round_num, "ignored": True, "outcome": outcome}
 
 
 def target_active_round(slot):
@@ -1414,6 +1600,9 @@ def collect(repo, args):
     deadline = time.monotonic() + wait_seconds
     results = {}
     poll_interval = 1.5
+    event_seq = 0
+    passive_only = bool(getattr(args, "event_driven", False))
+    last_probe_at = 0.0
 
     def apply_probe_outcome(target, probe_slot, probe):
         if probe.get("chat_url") or probe.get("tab_id") is not None:
@@ -1441,8 +1630,30 @@ def collect(repo, args):
                 chat_url=probe.get("chat_url"),
                 tab_id=probe.get("tab_id"),
                 group=probe.get("group"),
+                completion_reason=probe.get("completion_reason"),
+                end_marker_matched=bool(probe.get("end_marker_matched")),
             )
             results[target] = record_entry
+            return False
+        if probe["outcome"] == "blocked":
+            record_watch_alert(
+                repo,
+                args.job_id,
+                target,
+                probe_slot["round"],
+                "blocked",
+                probe.get("detail") or "Blocked in background tab.",
+                block_reason=probe.get("block_reason") or "alert",
+                chat_url=probe.get("chat_url"),
+                tab_id=probe.get("tab_id"),
+                group=probe.get("group"),
+            )
+            results[target] = {
+                "round": probe_slot["round"],
+                "status": "blocked",
+                "block_reason": probe.get("block_reason") or "alert",
+                "detail": probe.get("detail") or "Blocked in background tab.",
+            }
             return False
         if probe["outcome"] == "generating":
             results[target] = {
@@ -1461,12 +1672,21 @@ def collect(repo, args):
     while True:
         bg_batch = []
         for target in targets:
-            with planned_job(repo, args.job_id) as (_job, _state_path, state):
+            with planned_job(repo, args.job_id) as (job, _state_path, state):
                 slot = selected_target(state, target)
                 round_num = explicit_round or target_active_round(slot)
                 existing = (slot.get("replies") or {}).get(str(round_num))
                 if existing and existing.get("status") == "collected":
                     results[target] = existing
+                    continue
+                watch_st = slot.get("watch_state") or {}
+                if watch_st.get("status") == "blocked" and int(watch_st.get("round") or 1) == round_num:
+                    results[target] = {
+                        "round": round_num,
+                        "status": "blocked",
+                        "block_reason": watch_st.get("block_reason") or "alert",
+                        "detail": watch_st.get("detail") or "Blocked in background tab.",
+                    }
                     continue
                 r_status = target_round_status(slot, round_num)
                 if r_status != "sent":
@@ -1484,26 +1704,69 @@ def collect(repo, args):
                     "chat_url": slot.get("chat_url"),
                     "tab_id": slot.get("tab_id"),
                     "group": slot.get("group"),
+                    "end_marker": resolve_turn_end_marker(job, slot=slot, round_num=round_num),
+                    "strict_end_marker": bool(job.get("strict_end_marker", False)),
                 }
             bg_batch.append((target, probe_slot))
 
         pending_poll = []
-        if bg_batch:
+        now = time.monotonic()
+        should_probe = bool(bg_batch) and (not passive_only or (now - last_probe_at >= 20.0))
+        if should_probe:
+            last_probe_at = now
             with ThreadPoolExecutor(max_workers=min(8, len(bg_batch))) as pool:
                 futures = [(t, ps, pool.submit(chrome_bg_collect, ps)) for t, ps in bg_batch]
                 for target, probe_slot, fut in futures:
                     if apply_probe_outcome(target, probe_slot, fut.result()):
                         pending_poll.append(target)
+        elif bg_batch:
+            for target, probe_slot in bg_batch:
+                results[target] = {
+                    "round": probe_slot["round"],
+                    "status": "generating",
+                    "detail": "Waiting for event-driven push from background Chrome tab.",
+                }
+                pending_poll.append(target)
 
         if not pending_poll or time.monotonic() >= deadline:
             break
-        sleep_for = min(poll_interval, max(0.2, deadline - time.monotonic()))
-        time.sleep(sleep_for)
-        poll_interval = min(4.0, poll_interval + 0.5)
+
+        remaining = max(0.2, deadline - time.monotonic())
+        woke_by_event = False
+        try:
+            slice_sec = min(20.0 if passive_only else poll_interval, remaining)
+            ev_res = chrome_bridge.wait_events(job_id=args.job_id, since_seq=event_seq, timeout=slice_sec)
+            if isinstance(ev_res, dict) and "seq" in ev_res:
+                event_seq = max(event_seq, int(ev_res["seq"] or 0))
+                woke_by_event = bool(ev_res.get("events"))
+        except (OSError, ValueError):
+            time.sleep(min(poll_interval, remaining))
+        if not woke_by_event:
+            poll_interval = min(6.0, poll_interval + 0.75)
 
     summary_path, _ = write_job_summary(repo, args.job_id)
     all_collected = bool(results) and all(item.get("status") == "collected" for item in results.values())
-    return {"job_id": args.job_id, "targets": results, "all_collected": all_collected, "summary_path": str(summary_path)}
+    has_blocked = any(item.get("status") == "blocked" for item in results.values())
+    return {
+        "job_id": args.job_id,
+        "targets": results,
+        "all_collected": all_collected,
+        "has_blocked": has_blocked,
+        "summary_path": str(summary_path),
+    }
+
+
+def wait_job(repo, args):
+    return collect(
+        repo,
+        argparse.Namespace(
+            job_id=args.job_id,
+            target=getattr(args, "target", None),
+            round=getattr(args, "round", None),
+            wait=getattr(args, "timeout", 600),
+            event_driven=True,
+        ),
+    )
 
 
 def import_reply(repo, args):
@@ -1553,6 +1816,8 @@ def followup(repo, args):
             attempt = 1
 
         claim_id = uuid.uuid4().hex
+        override_marker = "" if getattr(args, "no_end_marker", False) else getattr(args, "end_marker", None)
+        fu_end_marker = resolve_turn_end_marker(job, slot=slot, round_num=round_num, override_marker=override_marker)
         prompt = format_prompt(
             job,
             target,
@@ -1560,11 +1825,13 @@ def followup(repo, args):
             round_num=round_num,
             followup_question=question,
             followup_attachments=fu_attachments,
+            end_marker=fu_end_marker if fu_end_marker else "",
         )
         round_entry = {
             "round": round_num,
             "question": question,
             "prompt": prompt,
+            "end_marker": fu_end_marker,
             "status": "claimed",
             "claim_id": claim_id,
             "attempt": attempt,
@@ -1585,6 +1852,10 @@ def followup(repo, args):
             "group": slot.get("group"),
             "prompt": prompt,
             "attachments": fu_attachments,
+            "repo_root": str(repo.root),
+            "watch": True,
+            "end_marker": fu_end_marker,
+            "strict_end_marker": bool(getattr(args, "strict_end_marker", False) or job.get("strict_end_marker", False)),
         }
 
     outcome, receipt, chat_url, tab_id = chrome_bg_followup(dispatch_slot)
@@ -1597,6 +1868,14 @@ def followup(repo, args):
                 break
         if outcome == "sent":
             slot["latest_round"] = round_num
+            existing_rep = (slot.get("replies") or {}).get(str(round_num))
+            if not (existing_rep and existing_rep.get("status") == "collected"):
+                slot["watch_state"] = {
+                    "status": "watching",
+                    "round": round_num,
+                    "end_marker": fu_end_marker,
+                    "updated_at": timestamp(),
+                }
         if chat_url:
             slot["chat_url"] = chat_url
         if tab_id is not None:
@@ -1607,10 +1886,12 @@ def followup(repo, args):
         "job_id": args.job_id,
         "target": target,
         "round": round_num,
+        "end_marker": fu_end_marker,
         "status": outcome,
         "receipt": receipt,
         "attempt": attempt,
         "all_sent": outcome == "sent",
+        "watching": outcome == "sent",
     }
     if fu_attachments:
         response["attachments"] = [a["name"] for a in fu_attachments]
@@ -1858,6 +2139,7 @@ def send(repo, args):
         raise HandoffError("This plan uses current signed-in accounts. Specify --current-accounts to send.")
 
     collapse_group = not getattr(args, "expand_groups", False)
+    strict_end_marker = bool(planned.get("strict_end_marker", False))
     outcomes = {}
 
     def send_bg_one(target):
@@ -1865,6 +2147,9 @@ def send(repo, args):
         slot = claim(repo, job_target)
         if slot["claimed"]:
             slot["collapse_group"] = collapse_group
+            slot["repo_root"] = str(repo.root)
+            slot["watch"] = True
+            slot["strict_end_marker"] = strict_end_marker
             outcome, receipt = chrome_bg_send(slot)
             record(
                 repo,
@@ -1880,6 +2165,17 @@ def send(repo, args):
                     transport="chrome-bg",
                 ),
             )
+            if outcome == "sent":
+                with planned_job(repo, job_id) as (_j, state_path, st):
+                    s = selected_target(st, target)
+                    if (s.get("watch_state") or {}).get("status") not in ("collected", "blocked"):
+                        s["watch_state"] = {
+                            "status": "watching",
+                            "round": 1,
+                            "end_marker": slot.get("end_marker") or "",
+                            "updated_at": timestamp(),
+                        }
+                        save_job(state_path, st)
         else:
             outcome = slot["status"]
             receipt = slot.get("receipt", "Another attempt holds this claim. Check the target chat before retrying.")
@@ -1887,6 +2183,8 @@ def send(repo, args):
             "status": outcome,
             "receipt": receipt,
             "attempt": slot["attempt"],
+            "end_marker": slot.get("end_marker") or "",
+            "watching": outcome == "sent",
             "attachments": [a["name"] for a in slot_attachments(slot)],
         }
 
@@ -1903,6 +2201,7 @@ def send(repo, args):
         "job_id": job_id,
         "targets": ordered_outcomes,
         "all_sent": all(item["status"] == "sent" for item in ordered_outcomes.values()),
+        "watching": any(item.get("watching") for item in ordered_outcomes.values()),
     }
     if getattr(args, "collect", False):
         sent_targets = [t for t, item in ordered_outcomes.items() if item["status"] == "sent"]
@@ -2010,8 +2309,10 @@ def main():
         ("claim", claim, "Reserve the next dispatch attempt for a planned target"),
         ("record", record, "Record or reconcile the observed dispatch outcome"),
         ("copy", copy, "Copy a planned brief to the macOS clipboard"),
-        ("send", send, "Send a question, subtasks, and native file attachments in parallel across Chrome Tab Groups 1-8"),
+        ("send", send, "Send a question, subtasks, and native file attachments in parallel across Chrome Tab Groups 1-8 (non-blocking by default)"),
+        ("wait", wait_job, "Event-driven wait for background Chrome tabs to finish (wakes instantaneously on end-marker push)"),
         ("collect", collect, "Collect completed Markdown replies in parallel and build a compact summary.md"),
+        ("ingest-event", ingest_event, "Internal: ingest an event-driven watch_event pushed from the background Chrome extension"),
         ("digest", digest, "Build or print the compact local summary.md digest for a job (saves Antigravity tokens)"),
         ("import-reply", import_reply, "Import a Markdown reply for a target and extract candidate patches"),
         ("followup", followup, "Send a follow-up question (with optional attachments) in the same Chrome conversation"),
@@ -2023,10 +2324,10 @@ def main():
         command.set_defaults(handler=handler)
         command.add_argument("--repo", type=Path, default=Path.cwd(), help="Git checkout or worktree")
 
-        if name in ("plan", "status", "claim", "record", "copy", "collect", "digest", "import-reply", "followup", "reconcile", "verify"):
+        if name in ("plan", "status", "claim", "record", "copy", "collect", "wait", "digest", "import-reply", "followup", "reconcile", "verify"):
             command.add_argument("--job-id", required=True)
 
-        if name in ("send", "collect", "status"):
+        if name in ("send", "collect", "wait", "status"):
             command.add_argument("--compact", action="store_true",
                                  help="Return a minimal token-saving JSON summary pointing to summary.md")
 
@@ -2037,8 +2338,16 @@ def main():
         if name in ("start", "plan", "send", "followup"):
             command.add_argument("--attach", action="append", metavar="FILE",
                                  help="Attach a screenshot, PDF, or large file natively in background (repeatable)")
+            command.add_argument("--end-marker", metavar="TEXT",
+                                 help="Custom end-of-reply sentinel marker the AI outputs on its final line")
+            command.add_argument("--strict-end-marker", action="store_true",
+                                 help="Require the end marker strictly before confirming completion (disable DOM stability fallback)")
+            command.add_argument("--no-end-marker", action="store_true",
+                                 help="Disable appending an end-of-reply sentinel marker to prompts")
 
-        if name in ("start", "plan", "send"):
+        if name == "ingest-event":
+            command.add_argument("--event-file", type=Path, help="Optional JSON file instead of stdin")
+        elif name in ("start", "plan", "send"):
             allowed = SEND_TARGETS if name == "send" else TARGETS
             command.add_argument("--target", type=parse_target_choice(allowed), action="append")
             command.add_argument("--subtask", action="append", metavar="TARGET=QUESTION",
@@ -2047,12 +2356,18 @@ def main():
                                  help="JSON file describing overall question, attachments, and per-target subtasks")
             command.add_argument("--current-accounts", action="store_true",
                                  help="Use the signed-in Chrome accounts visible in the target tabs")
+        elif name == "wait":
+            command.add_argument("--target", type=parse_target_choice(SEND_TARGETS), action="append",
+                                 help="Specific target(s) to wait for; defaults to all sent targets")
+            command.add_argument("--round", type=int, help="Specific round to wait for")
+            command.add_argument("--timeout", type=float, default=600,
+                                 help="Maximum seconds to wait for background completion events (default: 600)")
         elif name == "collect":
             command.add_argument("--target", type=parse_target_choice(SEND_TARGETS), action="append",
                                  help="Specific target(s) to collect; defaults to all sent targets")
             command.add_argument("--round", type=int, help="Specific round to collect; defaults to each target's latest round")
             command.add_argument("--wait", type=float, default=0,
-                                 help="Maximum seconds to poll while replies are still generating")
+                                 help="Maximum seconds to wait via event-driven bridge while replies are generating")
         elif name == "verify":
             command.add_argument("--target", type=parse_target_choice(TARGETS),
                                  help="Associate verification with a specific target conversation")
@@ -2136,7 +2451,7 @@ def main():
                 return 1
             if getattr(args, "collect", False) and not result.get("all_collected", False):
                 return 1
-        elif args.command == "collect" and not result["all_collected"]:
+        elif args.command in ("collect", "wait") and not result["all_collected"]:
             return 1
         elif args.command == "followup":
             if not result["all_sent"]:

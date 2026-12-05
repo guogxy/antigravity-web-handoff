@@ -548,6 +548,87 @@ class BrowserHandoffV2Test(unittest.TestCase):
             self.assertTrue(passed_verify["passed"])
             self.assertIsNone(passed_verify["followup_brief_path"])
 
+    def test_end_marker_generation_custom_strict_and_disabled_modes(self):
+        # 1. Default auto per-turn end marker
+        auto_job = self.start_job(["chrome/1/gemini"], current_accounts=True)
+        expected_auto = f"[[WH_END:{auto_job['job_id'][-8:]}-r1]]"
+        self.assertEqual(auto_job["end_marker_mode"], "auto")
+        self.assertFalse(auto_job["strict_end_marker"])
+        self.assertEqual(auto_job["targets"]["chrome/1/gemini"]["end_marker"], expected_auto)
+        self.assertIn(expected_auto, auto_job["targets"]["chrome/1/gemini"]["prompt"])
+
+        # 2. Custom end marker + strict mode
+        custom_job = self.start_job(
+            ["chrome/2/chatgpt"],
+            question="Explain Swift macros.",
+            current_accounts=True,
+            extra=("--end-marker", "【全部回答完毕】", "--strict-end-marker"),
+        )
+        self.assertEqual(custom_job["end_marker_mode"], "custom")
+        self.assertTrue(custom_job["strict_end_marker"])
+        self.assertEqual(custom_job["targets"]["chrome/2/chatgpt"]["end_marker"], "【全部回答完毕】")
+        self.assertIn("【全部回答完毕】", custom_job["targets"]["chrome/2/chatgpt"]["prompt"])
+
+        # 3. Disabled end marker
+        off_job = self.start_job(
+            ["chrome/3/grok"],
+            question="No marker needed.",
+            current_accounts=True,
+            extra=("--no-end-marker",),
+        )
+        self.assertEqual(off_job["end_marker_mode"], "off")
+        self.assertEqual(off_job["targets"]["chrome/3/grok"]["end_marker"], "")
+        self.assertNotIn("WH_END", off_job["targets"]["chrome/3/grok"]["prompt"])
+
+    def test_ingest_event_stores_reply_with_end_marker_metadata_and_blocker_alerts(self):
+        started = self.start_job(["chrome/1/gemini", "chrome/2/chatgpt"], current_accounts=True)
+        job_id = started["job_id"]
+        c1 = self.claim(job_id, "chrome/1/gemini")
+        self.record(job_id, "chrome/1/gemini", c1["claim_id"], "sent", "sent g1")
+        c2 = self.claim(job_id, "chrome/2/chatgpt")
+        self.record(job_id, "chrome/2/chatgpt", c2["claim_id"], "sent", "sent g2")
+
+        ev_collected = self.root / "ev_collected.json"
+        ev_collected.write_text(
+            json.dumps({
+                "job_id": job_id,
+                "target": "chrome/1/gemini",
+                "group": "1",
+                "round": 1,
+                "outcome": "collected",
+                "completion_reason": "end-marker",
+                "end_marker_matched": True,
+                "reply_markdown": "已定位根因：缺少锁保护。",
+                "receipt": "End marker confirmed.",
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        res1 = self.cli("ingest-event", "--event-file", str(ev_collected))
+        self.assertTrue(res1["ingested"])
+        self.assertTrue(res1["reply"]["end_marker_matched"])
+        self.assertEqual(res1["reply"]["completion_reason"], "end-marker")
+
+        ev_blocked = self.root / "ev_blocked.json"
+        ev_blocked.write_text(
+            json.dumps({
+                "job_id": job_id,
+                "target": "chrome/2/chatgpt",
+                "group": "2",
+                "round": 1,
+                "outcome": "blocked",
+                "block_reason": "captcha",
+                "detail": "Cloudflare verification required",
+            }),
+            encoding="utf-8",
+        )
+        res2 = self.cli("ingest-event", "--event-file", str(ev_blocked))
+        self.assertTrue(res2["ingested"])
+        self.assertEqual(res2["status"], "blocked")
+
+        digest = self.cli("digest", "--job-id", job_id, "--print-markdown")
+        self.assertIn("collected (end-marker)", digest["markdown"])
+        self.assertIn("blocked (captcha)", digest["markdown"])
+
 
 if __name__ == "__main__":
     unittest.main()

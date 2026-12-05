@@ -159,8 +159,14 @@ async function listRepoJobs(repoPath) {
             subtask_role: slot.subtask && slot.subtask.role ? slot.subtask.role : null,
             subtask_question: slot.subtask && slot.subtask.question ? slot.subtask.question : null,
             attachments: rawAtts.map((a) => ({ name: a.name, size: a.size || 0, mime: a.mime || "" })),
+            end_marker: slot.end_marker || null,
+            watch_status: slot.watch_state ? slot.watch_state.status || null : null,
+            block_reason: slot.watch_state ? slot.watch_state.block_reason || null : null,
+            watch_detail: slot.watch_state ? slot.watch_state.detail || "" : "",
             reply_status: latestReply ? latestReply.status : null,
             reply_round: latestReply ? latestReply.round : null,
+            completion_reason: latestReply ? latestReply.completion_reason || null : null,
+            end_marker_matched: latestReply ? Boolean(latestReply.end_marker_matched) : false,
             reply_path: latestReply ? latestReply.path : null,
             candidate_count: latestReply ? latestReply.candidate_count || 0 : 0,
             candidates: latestReply && Array.isArray(latestReply.candidates) ? latestReply.candidates : [],
@@ -172,6 +178,9 @@ async function listRepoJobs(repoPath) {
           base_sha: (data.base_sha || "").slice(0, 12),
           question: data.question || "",
           created_at: data.created_at || "",
+          end_marker_mode: data.end_marker_mode || "auto",
+          end_marker: data.end_marker || null,
+          strict_end_marker: Boolean(data.strict_end_marker),
           updated_ms: stat.mtimeMs,
           summary_path: fs.existsSync(summaryFile) ? summaryFile : null,
           targets: targetsSummary,
@@ -270,8 +279,67 @@ function sanitizeFilename(rawName) {
   return base && base !== "." && base !== ".." ? base.slice(0, 120) : "attachment.bin";
 }
 
+function resolveJobStateFile(gitInfo, jobId) {
+  if (!gitInfo || !jobId || !/^web-[a-f0-9]{24}$/.test(jobId)) return null;
+  const primary = path.join(gitInfo.commonDir, "web-handoff", "jobs", jobId, "browser.json");
+  if (fs.existsSync(primary)) return primary;
+  const legacy = path.join(gitInfo.commonDir, "ios-handoff", "browser-jobs", jobId, "browser.json");
+  if (fs.existsSync(legacy)) return legacy;
+  return primary;
+}
+
+function waitForFileChange(filePath, sinceMs, timeoutMs) {
+  return new Promise((resolve) => {
+    const maxMs = Math.max(500, Math.min(45000, Number(timeoutMs || 25000)));
+    const readMtime = () => {
+      try {
+        return fs.statSync(filePath).mtimeMs;
+      } catch (_) {
+        return 0;
+      }
+    };
+    const initial = readMtime();
+    if (sinceMs && initial > sinceMs + 1) {
+      resolve({ changed: true, updated_ms: initial });
+      return;
+    }
+    const baseline = sinceMs || initial;
+    let settled = false;
+    let watcher = null;
+    let poll = null;
+    let timer = null;
+
+    const done = (changed, mtime) => {
+      if (settled) return;
+      settled = true;
+      if (watcher) {
+        try { watcher.close(); } catch (_) {}
+      }
+      if (poll) clearInterval(poll);
+      if (timer) clearTimeout(timer);
+      resolve({ changed, updated_ms: mtime });
+    };
+
+    const check = () => {
+      const m = readMtime();
+      if (m > baseline + 1) done(true, m);
+    };
+
+    try {
+      const dir = path.dirname(filePath);
+      if (fs.existsSync(dir)) {
+        watcher = fs.watch(dir, () => check());
+        watcher.on("error", () => {});
+      }
+    } catch (_) {}
+
+    poll = setInterval(check, 1000);
+    timer = setTimeout(() => done(false, readMtime()), maxMs);
+  });
+}
+
 const server = new Server(
-  { name: "antigravity-web-handoff-ui", version: "2.0.0" },
+  { name: "antigravity-web-handoff-ui", version: "2.1.0" },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -345,6 +413,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           repo_path: { type: "string" },
           job_id: { type: "string" },
         },
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_wait_update",
+      title: "Wait for Event-Driven Job Update",
+      description: "App-only: wait locally on browser.json mtime/fs.watch for background Chrome push updates without polling Chrome DOM.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          repo_path: { type: "string" },
+          job_id: { type: "string" },
+          since_ms: { type: "number" },
+          timeout_ms: { type: "number" },
+        },
+        required: ["repo_path", "job_id"],
       },
       _meta: APP_ONLY_META,
     },
@@ -434,6 +518,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           subtasks: { type: "object" },
           shared_context_files: { type: "array", items: { type: "string" } },
           attachments: { type: "array", items: { type: "string" } },
+          end_marker: { type: "string" },
+          strict_end_marker: { type: "boolean" },
           include_git_diff: { type: "boolean" },
           concise: { type: "boolean" },
           targets: { type: "array", items: { type: "string" } },
@@ -488,6 +574,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           target: { type: "string" },
           question: { type: "string" },
           attachments: { type: "array", items: { type: "string" } },
+          end_marker: { type: "string" },
+          strict_end_marker: { type: "boolean" },
           collect: { type: "boolean" },
           wait: { type: "number" },
         },
@@ -545,6 +633,23 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     return {
       content: [{ type: "text", text: summary }],
       structuredContent: dash,
+    };
+  }
+
+  if (name === "app_wait_update") {
+    const gitInfo = await resolveGitCommonDir(args.repo_path);
+    const stateFile = resolveJobStateFile(gitInfo, String(args.job_id || ""));
+    if (!stateFile) {
+      return {
+        content: [{ type: "text", text: "Job state file not found." }],
+        structuredContent: { changed: false, updated_ms: 0 },
+      };
+    }
+    const waitRes = await waitForFileChange(stateFile, Number(args.since_ms || 0), Number(args.timeout_ms || 25000));
+    const dash = waitRes.changed ? await buildDashboard(args.repo_path, String(args.job_id || "")) : null;
+    return {
+      content: [{ type: "text", text: waitRes.changed ? "Job state updated." : "No change yet." }],
+      structuredContent: { changed: waitRes.changed, updated_ms: waitRes.updated_ms, dashboard: dash },
     };
   }
 
@@ -709,6 +814,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
             {
               question: args.question || "",
               concise: args.concise !== false,
+              end_marker: typeof args.end_marker === "string" && args.end_marker.trim() ? args.end_marker.trim() : undefined,
+              strict_end_marker: Boolean(args.strict_end_marker),
               shared_context_files: sharedFiles.length ? sharedFiles : undefined,
               shared_attachments: sharedAttachments.length ? sharedAttachments : undefined,
               subtasks: mapped,
@@ -726,6 +833,12 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         }
         for (const att of sharedAttachments) {
           cliArgs.push("--attach", att);
+        }
+        if (typeof args.end_marker === "string" && args.end_marker.trim()) {
+          cliArgs.push("--end-marker", args.end_marker.trim());
+        }
+        if (args.strict_end_marker) {
+          cliArgs.push("--strict-end-marker");
         }
       }
       if (args.expand_groups) cliArgs.push("--expand-groups");
@@ -786,6 +899,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         cliArgs.push("--attach", att);
       }
     }
+    if (typeof args.end_marker === "string" && args.end_marker.trim()) {
+      cliArgs.push("--end-marker", args.end_marker.trim());
+    }
+    if (args.strict_end_marker) cliArgs.push("--strict-end-marker");
     if (args.collect) cliArgs.push("--collect", "--wait", String(args.wait || 120));
     const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000);
     return {

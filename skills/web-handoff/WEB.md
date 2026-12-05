@@ -89,9 +89,21 @@ python3 "$SCRIPT" send --repo "$PROJECT" --tasks-file "$TASKS_JSON" \
   --current-accounts --collect --wait 240 --compact
 ```
 
-## 2. 防截断 DOM Markdown 回收、摘要与候选补丁（`collect` / `digest`）
+## 2. 事件驱动异步回收、结尾特定词（End Marker）与防休眠守候（`wait` / `collect` / `digest`）
 
-- 后台扩展直接检查目标标签页 DOM（无活动 Stop 按钮 + 本轮 Copy 按钮已渲染 + 间隔 1.2 秒两次快照一致），然后无损将助手回复 DOM 转为 Markdown（保留代码块语言标识、表格、列表，自动过滤折叠思考区）。
+- **异步不阻塞派单**：不带 `--collect` 调用 `send` 会在 2–5 秒内把全部组发完并立刻返回；Chrome 扩展自动对目标标签页开启 `autoDiscardable: false` 防休眠，并挂载页面侧 `MutationObserver` 守候（不再靠频繁跨进程轮询）。
+- **结尾特定词精准收尾（默认开启，可自定义）**：
+  - 每轮提示词末尾自动追加唯一结束暗号（如 `[[WH_END:a1b2c3d4-r1]]`），也可通过 `--end-marker "【全部回答完毕】"` 自定义，或传 `--strict-end-marker` 强制“只认结束词、不走静默回退”，或传 `--no-end-marker` 关闭。
+  - 当助手回复末尾出现该结束词且停止生成时，扩展在 350ms 内立即确认收尾、**自动剥离结尾标记**，并通过 Native Messaging 主动推送 `watch_event` 给 `chrome_native_host.py`，后台守护进程立刻自动落盘 Markdown、提取校验 diff 并更新 `summary.md`（即使关闭工作台也会自动完成）。
+  - 若模型偶尔忘记输出结束词（非严格模式），则自动回退到“无活动 Stop 按钮 + Copy 控件就绪 + 5 秒 DOM 无变化”防截断兜底；若遇人机验证 / 限流 / 掉登录，立刻推送 `blocked` 状态并支持工作台一键「切入处理」。
+- **事件唤醒等待（`wait`）**：
+  ```sh
+  # 1) 异步秒发（立刻返回 JOB_ID，后台自动监听与落盘）
+  python3 "$SCRIPT" send --repo "$PROJECT" --tasks-file "$TASKS_JSON" --current-accounts --compact
+
+  # 2) 事件驱动等待（零 DOM 轮询，支持长达 10-60 分钟的长思考模型，收到结束词瞬间唤醒）
+  python3 "$SCRIPT" wait --repo "$PROJECT" --job-id "$JOB_ID" --timeout 900 --compact
+  ```
 - 所有结果隔离保存在 `.git/web-handoff/jobs/<JOB_ID>/`：
   - `summary.md`：本地生成的省额汇总摘要（含各组 TL;DR、附件列表和通过 `git apply --check` 的补丁路径）；
   - `replies/<slug>-round-<N>.md`：完整无损回复；

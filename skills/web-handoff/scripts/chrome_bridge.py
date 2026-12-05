@@ -164,3 +164,16 @@ def request(payload, group=None, timeout=90.0, directory=None):
                 chosen_sock = sock_path
                 break
     return _send_on_socket(chosen_sock, payload, timeout=timeout)
+
+
+def wait_events(job_id=None, since_seq=0, timeout=25.0, directory=None):
+    return request(
+        {
+            "action": "wait_events",
+            "job_id": job_id,
+            "since_seq": int(since_seq or 0),
+            "timeout": float(timeout),
+        },
+        timeout=float(timeout) + 5.0,
+        directory=directory,
+    )

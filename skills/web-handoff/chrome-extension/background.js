@@ -24,6 +24,26 @@ let reconnectTimer = null;
 let connectedAt = null;
 let lastError = null;
 const chunkBuffers = new Map();
+const groupLocks = new Map();
+const pendingPushEvents = [];
+
+function withGroupLock(groupNum, fn) {
+  const prev = groupLocks.get(groupNum) || Promise.resolve();
+  let release;
+  const gate = new Promise((r) => {
+    release = r;
+  });
+  const tail = prev.then(() => gate);
+  groupLocks.set(groupNum, tail);
+  return prev
+    .then(() => fn())
+    .finally(() => {
+      release();
+      if (groupLocks.get(groupNum) === tail) {
+        groupLocks.delete(groupNum);
+      }
+    });
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,10 +83,11 @@ function isApprovedConversationUrl(service, url) {
 }
 
 async function loadState() {
-  const data = await chrome.storage.local.get(["jobs", "slotStatus"]);
+  const data = await chrome.storage.local.get(["jobs", "slotStatus", "activeWatches"]);
   return {
     jobs: data.jobs || {},
     slotStatus: data.slotStatus || {},
+    activeWatches: data.activeWatches || {},
   };
 }
 
@@ -78,6 +99,220 @@ async function saveSlotStatus(group, patch) {
     updatedAt: new Date().toISOString(),
   };
   await chrome.storage.local.set({ slotStatus });
+}
+
+async function saveActiveWatch(watchKey, spec) {
+  const { activeWatches } = await loadState();
+  activeWatches[watchKey] = { ...spec, updatedAt: new Date().toISOString() };
+  await chrome.storage.local.set({ activeWatches });
+}
+
+async function removeActiveWatch(watchKey) {
+  const { activeWatches } = await loadState();
+  const existing = activeWatches[watchKey] || null;
+  if (existing) {
+    delete activeWatches[watchKey];
+    await chrome.storage.local.set({ activeWatches });
+  }
+  return existing;
+}
+
+async function setTabAutoDiscardable(tabId, discardable) {
+  if (tabId == null) return;
+  try {
+    await chrome.tabs.update(tabId, { autoDiscardable: Boolean(discardable) });
+  } catch (_) {}
+}
+
+function emitNativeEvent(eventObj) {
+  if (nativePort) {
+    try {
+      nativePort.postMessage(eventObj);
+      return true;
+    } catch (_) {}
+  }
+  pendingPushEvents.push(eventObj);
+  if (pendingPushEvents.length > 50) pendingPushEvents.shift();
+  connectNativeHost();
+  return false;
+}
+
+async function handleWatchEventFromPage(evt, senderTab) {
+  if (!evt || !evt.job_id || !evt.target) return;
+  const round = Number(evt.round || 1);
+  const watchKey = evt.watch_key || `${evt.job_id}:${evt.target}:${round}`;
+  const stored = (await loadState()).activeWatches[watchKey] || {};
+  const tabId = (senderTab && senderTab.id) ?? stored.tab_id ?? null;
+  const chatUrl = (senderTab && senderTab.url) || evt.chat_url || stored.chat_url || "";
+  const groupNum = normalizeGroup(evt.group || stored.group) || "1";
+
+  if (evt.outcome === "collected" || evt.outcome === "blocked") {
+    await removeActiveWatch(watchKey);
+    await setTabAutoDiscardable(tabId, true);
+  }
+
+  await saveSlotStatus(groupNum, {
+    jobId: evt.job_id,
+    target: evt.target,
+    service: stored.service || serviceFromUrl(chatUrl) || "",
+    tabId,
+    chatUrl,
+    round,
+    status: evt.outcome === "collected" ? "collected" : evt.outcome === "blocked" ? "blocked" : "generating",
+    detail: evt.detail || evt.completion_reason || "",
+  });
+
+  emitNativeEvent({
+    event: "watch_event",
+    watch_key: watchKey,
+    repo_root: stored.repo_root || "",
+    job_id: evt.job_id,
+    target: evt.target,
+    group: groupNum,
+    service: stored.service || serviceFromUrl(chatUrl) || "",
+    round,
+    tab_id: tabId,
+    chat_url: chatUrl,
+    outcome: evt.outcome,
+    block_reason: evt.block_reason || null,
+    completion_reason: evt.completion_reason || null,
+    end_marker_matched: Boolean(evt.end_marker_matched),
+    identity: evt.identity || "",
+    reply_markdown: evt.reply_markdown || "",
+    reply_format: evt.reply_format || "dom-markdown",
+    detail: evt.detail || "",
+    receipt:
+      evt.outcome === "collected"
+        ? `Event-driven collect (${evt.completion_reason || "dom"}) from Group ${groupNum} Round ${round}.`
+        : evt.detail || `Watch alert (${evt.block_reason || evt.outcome}) in Group ${groupNum}.`,
+  });
+}
+
+async function armTabWatch(spec) {
+  const round = Number(spec.round || 1);
+  const watchKey = `${spec.job_id}:${spec.target}:${round}`;
+  const watchRecord = {
+    watch_key: watchKey,
+    repo_root: spec.repo_root || "",
+    job_id: spec.job_id,
+    target: spec.target,
+    group: spec.group,
+    service: spec.service,
+    round,
+    tab_id: spec.tab_id,
+    chat_url: spec.chat_url || "",
+    expected_identity: spec.expected_identity || null,
+    end_marker: spec.end_marker || "",
+    strict_end_marker: Boolean(spec.strict_end_marker),
+    created_at: Date.now(),
+  };
+  await setTabAutoDiscardable(spec.tab_id, false);
+  await saveActiveWatch(watchKey, watchRecord);
+  try {
+    await runInTab(
+      spec.tab_id,
+      (cfg) => {
+        const d = globalThis.__webHandoffDriver;
+        return d && d.startTurnWatcher ? d.startTurnWatcher(cfg) : { watching: false };
+      },
+      [
+        {
+          watchKey,
+          service: spec.service,
+          jobId: spec.job_id,
+          target: spec.target,
+          group: spec.group,
+          round,
+          expectedIdentity: spec.expected_identity || null,
+          endMarker: spec.end_marker || "",
+          strictEndMarker: Boolean(spec.strict_end_marker),
+        },
+      ]
+    );
+  } catch (_) {}
+  return watchRecord;
+}
+
+async function catchUpActiveWatches() {
+  const { activeWatches } = await loadState();
+  const entries = Object.entries(activeWatches || {});
+  if (!entries.length) return;
+  const now = Date.now();
+  for (const [watchKey, w] of entries) {
+    if (w.created_at && now - w.created_at > 2 * 3600 * 1000) {
+      await removeActiveWatch(watchKey);
+      await setTabAutoDiscardable(w.tab_id, true);
+      continue;
+    }
+    try {
+      const tab = await locateConversationTab(w);
+      if (!tab) continue;
+      await setTabAutoDiscardable(tab.id, false);
+      const res = await runInTab(
+        tab.id,
+        (cfg) => {
+          const d = globalThis.__webHandoffDriver;
+          if (!d) return null;
+          const watchers = globalThis.__webHandoffWatchers;
+          const alreadyWatching = Boolean(watchers && watchers.has(cfg.watchKey));
+          if (!alreadyWatching && d.startTurnWatcher) {
+            d.startTurnWatcher(cfg);
+          }
+          const acct = d.detectAccount(cfg.service, cfg.expectedIdentity || null, document);
+          const turn = d.inspectTurnState(cfg.service, cfg.jobId, cfg.target, cfg.round, document, {
+            endMarker: cfg.endMarker,
+          });
+          return { acct, turn };
+        },
+        [
+          {
+            watchKey,
+            service: w.service,
+            jobId: w.job_id,
+            target: w.target,
+            group: w.group,
+            round: w.round,
+            expectedIdentity: w.expected_identity || null,
+            endMarker: w.end_marker || "",
+            strictEndMarker: Boolean(w.strict_end_marker),
+          },
+        ]
+      );
+      if (!res || !res.turn) continue;
+      if (res.turn.blocker && res.turn.blocker.blocked) {
+        await handleWatchEventFromPage(
+          {
+            watch_key: watchKey,
+            job_id: w.job_id,
+            target: w.target,
+            group: w.group,
+            round: w.round,
+            outcome: "blocked",
+            block_reason: res.turn.blocker.reason,
+            detail: res.turn.blocker.detail,
+          },
+          tab
+        );
+      } else if (w.end_marker && res.turn.hasEndMarker && !res.turn.generating) {
+        await handleWatchEventFromPage(
+          {
+            watch_key: watchKey,
+            job_id: w.job_id,
+            target: w.target,
+            group: w.group,
+            round: w.round,
+            outcome: "collected",
+            completion_reason: "end-marker",
+            end_marker_matched: true,
+            identity: res.acct && res.acct.ok ? res.acct.identity : "",
+            reply_markdown: res.turn.cleanMarkdown,
+            reply_format: "dom-markdown",
+          },
+          tab
+        );
+      }
+    } catch (_) {}
+  }
 }
 
 async function getTargetWindow() {
@@ -336,9 +571,13 @@ async function attachFilesInTab(tabId, service, attachments) {
 }
 
 async function handleSend(req) {
+  const groupNum = normalizeGroup(req.group) || "1";
+  return withGroupLock(groupNum, () => handleSendLocked(req, groupNum));
+}
+
+async function handleSendLocked(req, groupNum) {
   const service = req.service;
   const target = req.target;
-  const groupNum = normalizeGroup(req.group) || "1";
   const jobId = req.job_id;
   const prompt = req.prompt;
   const expectedIdentity = req.expected_identity || null;
@@ -597,16 +836,35 @@ async function handleSend(req) {
   }
 
   await saveSlotStatus(groupNum, { jobId, target, service, tabId, chatUrl, round: 1, status: "sent" });
+  const watchArmed = req.watch !== false;
+  if (watchArmed) {
+    await armTabWatch({
+      repo_root: req.repo_root || "",
+      job_id: jobId,
+      target,
+      group: groupNum,
+      service,
+      round: 1,
+      tab_id: tabId,
+      chat_url: chatUrl,
+      expected_identity: expectedIdentity,
+      end_marker: req.end_marker || "",
+      strict_end_marker: Boolean(req.strict_end_marker),
+    });
+  }
   return {
     target,
     group: groupNum,
     tab_id: tabId,
     chat_url: chatUrl,
     round: 1,
+    watching: watchArmed,
     outcome: "sent",
     identity,
     receipt: "Background Chrome Group " + groupNum + " verified outgoing turn (Job ID + Target).",
-    detail: "Sent in background tab without stealing focus.",
+    detail: watchArmed
+      ? "Sent in background tab; page-side event watcher armed."
+      : "Sent in background tab without stealing focus.",
   };
 }
 
@@ -617,6 +875,9 @@ async function handleCollect(req) {
   const jobId = req.job_id;
   const round = Number(req.round || 1);
   const expectedIdentity = req.expected_identity || null;
+  const endMarker = String(req.end_marker || "").trim();
+  const strictEndMarker = Boolean(req.strict_end_marker);
+  const watchKey = `${jobId}:${target}:${round}`;
 
   const tab = await locateConversationTab(req);
   if (!tab) {
@@ -633,31 +894,52 @@ async function handleCollect(req) {
 
   const probe1 = await runInTab(
     tab.id,
-    (svc, exp, jid, tgt, rnd) => {
+    (svc, exp, jid, tgt, rnd, marker) => {
       const d = globalThis.__webHandoffDriver;
       const acct = d.detectAccount(svc, exp, document);
-      const turn = d.inspectTurnState(svc, jid, tgt, rnd, document);
+      const turn = d.inspectTurnState(svc, jid, tgt, rnd, document, { endMarker: marker });
       return { account: acct, turn };
     },
-    [service, expectedIdentity, jobId, target, round]
+    [service, expectedIdentity, jobId, target, round, endMarker]
   );
 
   if (!probe1 || !probe1.account || !probe1.account.ok) {
+    const errText = (probe1 && probe1.account && probe1.account.error) || "Account check failed during background collect.";
+    const isLogin = errText.toLowerCase().includes("sign-in");
     return {
       target,
       group: groupNum,
       tab_id: tab.id,
       chat_url: tab.url,
       round,
-      outcome: "error",
+      outcome: isLogin ? "blocked" : "error",
+      block_reason: isLogin ? "login" : null,
       identity: "",
       receipt: "",
-      detail: (probe1 && probe1.account && probe1.account.error) || "Account check failed during background collect.",
+      detail: errText,
     };
   }
 
   const identity = probe1.account.identity;
   const t1 = probe1.turn;
+  if (t1.blocker && t1.blocker.blocked) {
+    await removeActiveWatch(watchKey);
+    await setTabAutoDiscardable(tab.id, true);
+    await saveSlotStatus(groupNum, { jobId, target, service, tabId: tab.id, chatUrl: tab.url, round, status: "blocked", detail: t1.blocker.detail });
+    return {
+      target,
+      group: groupNum,
+      tab_id: tab.id,
+      chat_url: tab.url,
+      round,
+      outcome: "blocked",
+      block_reason: t1.blocker.reason,
+      identity,
+      receipt: "",
+      detail: t1.blocker.detail,
+    };
+  }
+
   if (!t1.foundUser) {
     return {
       target,
@@ -669,6 +951,55 @@ async function handleCollect(req) {
       identity,
       receipt: "",
       detail: "Round " + round + " user turn not found in conversation.",
+    };
+  }
+
+  // Fast Path: End marker matched cleanly and not generating!
+  if (endMarker && t1.hasEndMarker && !t1.generating) {
+    await sleep(350);
+    const probe2 = await runInTab(
+      tab.id,
+      (svc, jid, tgt, rnd, marker) => {
+        const d = globalThis.__webHandoffDriver;
+        return d.inspectTurnState(svc, jid, tgt, rnd, document, { endMarker: marker });
+      },
+      [service, jobId, target, round, endMarker]
+    );
+    if (probe2 && probe2.hasEndMarker && !probe2.generating && probe2.cleanMarkdown) {
+      const liveTab = await chrome.tabs.get(tab.id);
+      await removeActiveWatch(watchKey);
+      await setTabAutoDiscardable(tab.id, true);
+      await saveSlotStatus(groupNum, { jobId, target, service, tabId: tab.id, chatUrl: liveTab.url, round, status: "collected" });
+      return {
+        target,
+        group: groupNum,
+        tab_id: tab.id,
+        chat_url: liveTab.url,
+        round,
+        outcome: "collected",
+        completion_reason: "end-marker",
+        end_marker_matched: true,
+        identity,
+        reply_markdown: probe2.cleanMarkdown,
+        reply_format: "dom-markdown",
+        receipt: "Confirmed end marker and collected Markdown from background Chrome Group " + groupNum + " Round " + round + ".",
+        detail: "End marker confirmed in background tab.",
+      };
+    }
+  }
+
+  if (strictEndMarker && endMarker && !t1.hasEndMarker) {
+    await saveSlotStatus(groupNum, { jobId, target, service, tabId: tab.id, chatUrl: tab.url, round, status: "generating" });
+    return {
+      target,
+      group: groupNum,
+      tab_id: tab.id,
+      chat_url: tab.url,
+      round,
+      outcome: "generating",
+      identity,
+      receipt: "",
+      detail: "Waiting for end marker '" + endMarker + "' in background tab.",
     };
   }
 
@@ -687,15 +1018,15 @@ async function handleCollect(req) {
     };
   }
 
-  // Stability check across 1.2s to guarantee no thinking-model pause is mistaken for completion.
-  await sleep(1200);
+  // Fallback stability check across 1.8s when model did not emit end marker.
+  await sleep(1800);
   const probe2 = await runInTab(
     tab.id,
-    (svc, jid, tgt, rnd) => {
+    (svc, jid, tgt, rnd, marker) => {
       const d = globalThis.__webHandoffDriver;
-      return d.inspectTurnState(svc, jid, tgt, rnd, document);
+      return d.inspectTurnState(svc, jid, tgt, rnd, document, { endMarker: marker });
     },
-    [service, jobId, target, round]
+    [service, jobId, target, round, endMarker]
   );
 
   if (!probe2 || probe2.generating || !probe2.hasCopyButton || probe2.markdown !== t1.markdown) {
@@ -714,6 +1045,8 @@ async function handleCollect(req) {
   }
 
   const liveTab = await chrome.tabs.get(tab.id);
+  await removeActiveWatch(watchKey);
+  await setTabAutoDiscardable(tab.id, true);
   await saveSlotStatus(groupNum, { jobId, target, service, tabId: tab.id, chatUrl: liveTab.url, round, status: "collected" });
   return {
     target,
@@ -722,8 +1055,10 @@ async function handleCollect(req) {
     chat_url: liveTab.url,
     round,
     outcome: "collected",
+    completion_reason: endMarker ? "dom-stable-fallback" : "dom-stable",
+    end_marker_matched: false,
     identity,
-    reply_markdown: probe2.markdown,
+    reply_markdown: probe2.cleanMarkdown || probe2.markdown,
     reply_format: "dom-markdown",
     receipt: "Collected stable Markdown from background Chrome Group " + groupNum + " Round " + round + ".",
     detail: "Collected in background without touching clipboard or foreground focus.",
@@ -911,17 +1246,58 @@ async function handleFollowup(req) {
   }
 
   await saveSlotStatus(groupNum, { jobId, target, service, tabId: tab.id, chatUrl: liveTab.url, round, status: "sent" });
+  const watchArmed = req.watch !== false;
+  if (watchArmed) {
+    await armTabWatch({
+      repo_root: req.repo_root || "",
+      job_id: jobId,
+      target,
+      group: groupNum,
+      service,
+      round,
+      tab_id: tab.id,
+      chat_url: liveTab.url,
+      expected_identity: expectedIdentity,
+      end_marker: req.end_marker || "",
+      strict_end_marker: Boolean(req.strict_end_marker),
+    });
+  }
   return {
     target,
     group: groupNum,
     tab_id: tab.id,
     chat_url: liveTab.url,
     round,
+    watching: watchArmed,
     outcome: "sent",
     identity,
     receipt: "Verified follow-up Round " + round + " in background Chrome Group " + groupNum + ".",
-    detail: "Sent follow-up in background without stealing focus.",
+    detail: watchArmed
+      ? "Sent follow-up in background; page-side event watcher armed."
+      : "Sent follow-up in background without stealing focus.",
   };
+}
+
+async function handleWatch(req) {
+  const groupNum = normalizeGroup(req.group) || "1";
+  const tab = await locateConversationTab(req);
+  if (!tab) {
+    return { target: req.target, group: groupNum, outcome: "not-found", detail: "Conversation tab not found for watch." };
+  }
+  await armTabWatch({
+    repo_root: req.repo_root || "",
+    job_id: req.job_id,
+    target: req.target,
+    group: groupNum,
+    service: req.service,
+    round: Number(req.round || 1),
+    tab_id: tab.id,
+    chat_url: tab.url || req.chat_url || "",
+    expected_identity: req.expected_identity || null,
+    end_marker: req.end_marker || "",
+    strict_end_marker: Boolean(req.strict_end_marker),
+  });
+  return { target: req.target, group: groupNum, tab_id: tab.id, chat_url: tab.url, outcome: "watching" };
 }
 
 async function handleReconcile(req) {
@@ -1051,6 +1427,8 @@ async function dispatchRequest(msg) {
       return handleSend(msg);
     case "collect":
       return handleCollect(msg);
+    case "watch":
+      return handleWatch(msg);
     case "followup":
       return handleFollowup(msg);
     case "reconcile":
@@ -1124,6 +1502,15 @@ function connectNativeHost() {
       extension_id: chrome.runtime.id,
       version: chrome.runtime.getManifest().version,
     });
+    while (pendingPushEvents.length) {
+      const nextEvt = pendingPushEvents.shift();
+      try {
+        port.postMessage(nextEvt);
+      } catch (_) {
+        pendingPushEvents.unshift(nextEvt);
+        break;
+      }
+    }
   } catch (err) {
     lastError = err && err.message ? err.message : String(err);
     nativePort = null;
@@ -1152,11 +1539,18 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "web-handoff-keepalive") {
     if (!nativePort) connectNativeHost();
+    catchUpActiveWatches().catch(() => {});
   }
 });
 
-// Handle messages from the popup UI.
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// Handle messages from popup UI and page-side MutationObserver watchers.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "web-handoff-watch-event") {
+    handleWatchEventFromPage(msg, sender && sender.tab)
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
+    return true;
+  }
   (async () => {
     if (!nativePort) connectNativeHost();
     if (msg && msg.action === "popup_status") {
