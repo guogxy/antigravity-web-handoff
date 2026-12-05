@@ -1,4 +1,4 @@
-# Web Handoff for Antigravity (`v2.1.0`)
+# Web Handoff for Antigravity (`v2.2.0`)
 
 专为 **Antigravity** 打造的极简多网页 AI 协同插件：**Antigravity 图形化工作台（MCP App）** + **Chrome MV3 1–8 编号彩色标签页组后台扩展**。
 
@@ -29,9 +29,9 @@
      agy plugin install https://github.com/guogxy/antigravity-web-handoff
      python3 ~/.gemini/config/plugins/antigravity-web-handoff/skills/web-handoff/scripts/browser_handoff.py chrome-setup
      ```
-2. **一次拖入 Chrome 后台扩展**：
-   - 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**，点击顶部 **「打开扩展目录与 Chrome」**；
-   - 在 Chrome 扩展页开启右上角 **开发者模式**，将 Finder 中已选中的 `chrome-extension` 文件夹直接拖进页面即可永久生效。
+2. **一键自动安装并启动 Chrome 后台扩展**（无需开开发者模式、无需拖文件夹）：
+   - 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**，点击顶部 **「一键自动安装并启动 Chrome」**（或执行 `browser_handoff.py chrome-launch`）；
+   - 通过 Chrome 官方 CDP `Extensions.loadUnpacked` 自动加载扩展到独立持久化配置（不干扰日常 Chrome），首次登录一次 Gemini / ChatGPT / Grok 即可永久生效。（如需复用日常主 Chrome 账号，也可点「手动拖入日常 Chrome」。）
 
 之后既可在图形工作台直接点选分组 + 粘贴截图并发派单，也可在任意 Git 项目对话中直接输入：
 > `/web-handoff 把这张报错截图和 ImageCache.swift 发给后台 1 号 Gemini 和 2 号 ChatGPT，回收 diff 并在本地验证。`
@@ -40,4 +40,4 @@
 
 ## English
 
-**Web Handoff v2.1.0** pairs an event-driven 2-view Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 background extension managing color-coded Tab Groups `1`–`8`. It dispatches subtasks asynchronously across signed-in Gemini, ChatGPT, and Grok sessions with **native background file uploads** (screenshots via `Cmd+V`/drag-drop, PDFs, and automatic promotion of `>16 KB` source files over chunked Native Messaging without OS dialogs) and **end-of-response sentinel markers** (`[[WH_END:...]]`, customizable via `--end-marker` / `--strict-end-marker`). Page-side `MutationObserver` watchers with anti-discard tab protection push finished replies automatically to disk (`summary.md` + verified `git apply --check` diffs) and wake `wait` / workbench UI instantaneously without polling timeouts. [Full Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)
+**Web Handoff v2.2.0** pairs an event-driven 2-view Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 background extension managing color-coded Tab Groups `1`–`8`, including **1-click automated Chrome extension loading** (`chrome-launch` via official CDP `Extensions.loadUnpacked` on a dedicated persistent profile). It dispatches subtasks asynchronously across signed-in Gemini, ChatGPT, and Grok sessions with **native background file uploads** (screenshots via `Cmd+V`/drag-drop, PDFs, and automatic promotion of `>16 KB` source files over chunked Native Messaging without OS dialogs) and **end-of-response sentinel markers** (`[[WH_END:...]]`, customizable via `--end-marker` / `--strict-end-marker`). Page-side `MutationObserver` watchers with anti-discard tab protection push finished replies automatically to disk (`summary.md` + verified `git apply --check` diffs) and wake `wait` / workbench UI instantaneously without polling timeouts. [Full Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)

@@ -852,6 +852,72 @@ setTimeout(() => {
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertIn("NODE_END_MARKER_WATCHER_OK", res.stdout)
 
+    def test_chrome_launch_one_click_cdp_pipe_and_native_manifest(self):
+        import signal
+        # Fake Chrome executable that speaks official CDP NUL-delimited JSON on FD 3/4
+        # and brings up a mock Unix bridge socket once Extensions.loadUnpacked succeeds.
+        fake_chrome = self.root / "fake-chrome"
+        fake_chrome.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, socket, sys, time\n"
+            "from pathlib import Path\n"
+            "buf = b''\n"
+            "while b'\\0' not in buf:\n"
+            "    chunk = os.read(3, 65536)\n"
+            "    if not chunk: sys.exit(2)\n"
+            "    buf += chunk\n"
+            "req = json.loads(buf.split(b'\\0', 1)[0].decode())\n"
+            "assert req['method'] == 'Extensions.loadUnpacked', req\n"
+            "assert (Path(req['params']['path']) / 'manifest.json').is_file()\n"
+            "os.write(4, (json.dumps({'id': req['id'], 'result': {'id': 'genidmiddabpgloobhfdnkgdjegobkgc'}}) + '\\0').encode())\n"
+            "bdir = Path(os.environ['XDG_CONFIG_HOME']) / 'web-handoff' / 'bridges'\n"
+            "bdir.mkdir(parents=True, exist_ok=True)\n"
+            "sock_path = bdir / f'host-{os.getpid()}.sock'\n"
+            "srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "srv.bind(str(sock_path))\n"
+            "srv.listen(8)\n"
+            "srv.settimeout(0.2)\n"
+            "deadline = time.monotonic() + 10.0\n"
+            "while time.monotonic() < deadline:\n"
+            "    try:\n"
+            "        c, _ = srv.accept()\n"
+            "    except socket.timeout:\n"
+            "        continue\n"
+            "    c.recv(4096)\n"
+            "    resp = {'ok': True, 'payload': {'connected': True, 'extension_id': 'genidmiddabpgloobhfdnkgdjegobkgc', 'extension_version': '2.2.0', 'window_count': 1, 'groups': {}}}\n"
+            "    c.sendall((json.dumps(resp) + '\\n').encode())\n"
+            "    c.close()\n"
+            "srv.close()\n"
+            "sock_path.unlink(missing_ok=True)\n",
+            encoding="utf-8",
+        )
+        fake_chrome.chmod(0o700)
+
+        profile_dir = self.root / "dedicated-profile"
+        env = dict(self.env, WEB_HANDOFF_CHROME_BIN=str(fake_chrome))
+        res = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "browser_handoff.py"), "chrome-launch", "--profile-dir", str(profile_dir)],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+        data = json.loads(res.stdout)
+        try:
+            self.assertTrue(data["ok"])
+            self.assertTrue(data["connected"])
+            self.assertEqual(data["extension_id"], chrome_bridge.EXTENSION_ID)
+            self.assertTrue((profile_dir / "NativeMessagingHosts" / f"{chrome_bridge.HOST_NAME}.json").is_file())
+        finally:
+            for pid_key in ("daemon_pid", "chrome_pid"):
+                pid = data.get(pid_key)
+                if pid:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -339,7 +339,7 @@ function waitForFileChange(filePath, sinceMs, timeoutMs) {
 }
 
 const server = new Server(
-  { name: "antigravity-web-handoff-ui", version: "2.1.0" },
+  { name: "antigravity-web-handoff-ui", version: "2.2.0" },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -437,6 +437,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       title: "Register Chrome Native Host",
       description: "App-only: install/update the Chrome Native Messaging host manifest.",
       inputSchema: { type: "object", properties: {} },
+      _meta: APP_ONLY_META,
+    },
+    {
+      name: "app_launch_chrome",
+      title: "One-Click Auto-Install & Launch Chrome",
+      description: "App-only: launch a dedicated persistent Chrome window and load the Web Handoff extension automatically via official CDP Extensions.loadUnpacked.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          restart: { type: "boolean" },
+        },
+      },
       _meta: APP_ONLY_META,
     },
     {
@@ -657,6 +669,21 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const res = await runCli(["chrome-setup"], 15000);
     return {
       content: [{ type: "text", text: res.exitCode === 0 ? "Chrome Native Messaging host registered." : res.stderr }],
+      structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
+    };
+  }
+
+  if (name === "app_launch_chrome") {
+    const cliArgs = ["chrome-launch"];
+    if (args.restart) cliArgs.push("--restart");
+    const res = await runCli(cliArgs, 35000);
+    return {
+      content: [
+        {
+          type: "text",
+          text: res.exitCode === 0 ? "Chrome launched with Web Handoff extension connected." : res.stderr || "Launch failed.",
+        },
+      ],
       structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
     };
   }

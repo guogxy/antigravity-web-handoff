@@ -20,6 +20,7 @@ import time
 import uuid
 
 import chrome_bridge
+import chrome_launcher
 
 
 BROWSERS = ("chrome", "antigravity")
@@ -2282,6 +2283,15 @@ def main():
     csetup = commands.add_parser("chrome-setup", help="Install the Chrome Native Messaging host manifest for background Tab Groups 1-8")
     csetup.add_argument("--extension-id", action="append", help="Optional extra Chrome extension ID to authorize")
 
+    claunch = commands.add_parser(
+        "chrome-launch",
+        help="One-click launch a dedicated persistent Chrome profile with the Web Handoff extension preloaded via official CDP",
+    )
+    claunch.add_argument("--profile-dir", type=Path, help="Optional custom persistent Chrome user-data-dir")
+    claunch.add_argument("--headless", action="store_true", help="Launch headless Chrome (for testing)")
+    claunch.add_argument("--open-login-tabs", action="store_true", help="Open Gemini/ChatGPT/Grok login tabs")
+    claunch.add_argument("--restart", action="store_true", help="Restart the dedicated Chrome profile if already running")
+
     commands.add_parser("chrome-status", help="Inspect live Chrome background extension connection and Tab Groups 1-8")
 
     cgroups = commands.add_parser("chrome-groups", help="Create, list, focus, collapse, or close numbered Chrome Tab Groups 1-8")
@@ -2431,6 +2441,15 @@ def main():
         if args.command == "chrome-setup":
             print(json.dumps(chrome_bridge.install_native_host(extension_ids=args.extension_id), ensure_ascii=False))
             return 0
+        if args.command == "chrome-launch":
+            res = chrome_launcher.launch_chrome(
+                profile_dir=args.profile_dir,
+                headless=args.headless,
+                open_login_tabs=True if args.open_login_tabs else None,
+                restart=args.restart,
+            )
+            print(json.dumps(res, ensure_ascii=False))
+            return 0 if res.get("connected") else 1
         if args.command == "chrome-status":
             res = chrome_bridge.bridge_status()
             print(json.dumps(res, ensure_ascii=False))

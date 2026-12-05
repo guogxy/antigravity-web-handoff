@@ -28,7 +28,7 @@ To minimize Antigravity token usage and wall-clock time when orchestrating big t
 
 ## Background Chrome Tab Groups (1–8, Zero Focus Stealing)
 
-- Check connection & 1–8 group state: `browser_handoff.py chrome-status` (or `chrome-setup` to register the Native Messaging host).
+- Check connection & 1–8 group state: `browser_handoff.py chrome-status`. If disconnected, run **`browser_handoff.py chrome-launch`** to automatically register Native Messaging, launch a dedicated persistent Chrome profile (`~/.config/web-handoff/chrome-profile`), and load the extension via Chrome's official CDP `Extensions.loadUnpacked` in one shot (no Developer Mode or manual dragging!).
 - Manage groups: `browser_handoff.py chrome-groups --init 1-4` / `--init 1-8` / `--list` / `--focus N` / `--collapse-all` / `--close N`.
 - Target syntax: `chrome/1/gemini`..`chrome/8/grok` (shorthand `1/gemini`, `2/chatgpt`, `7/grok`). Bare `chrome/gemini`, `chrome/chatgpt`, `chrome/grok` default to groups `1`, `2`, `3`.
 - Attachments on Round 1 or Round `2+`: pass repeatable `--attach FILE` (up to 8 files per turn, `<= 12 MB` per file) on `start`, `plan`, `send`, or `followup`.

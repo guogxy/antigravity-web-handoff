@@ -40,7 +40,7 @@ const state = {
 
 let watchSeq = 0;
 let toastTimer = null;
-const app = new App({ name: "Web Handoff", version: "2.1.0" }, {});
+const app = new App({ name: "Web Handoff", version: "2.2.0" }, {});
 
 function fmtBytes(n) {
   if (!n || n < 1024) return `${n || 0} B`;
@@ -293,18 +293,30 @@ function renderTop() {
     strip.innerHTML = "";
   } else {
     pill.className = "pill warn";
-    pill.innerHTML = `<span class="dot"></span>待加载 Chrome 扩展`;
+    pill.innerHTML = `<span class="dot"></span>未连接 Chrome 扩展`;
     strip.innerHTML = `
       <div class="setup-strip">
         <div class="setup-copy">
-          <strong>一次拖入即启用纯后台 1–8 分组：</strong>点右侧按钮打开扩展目录与 Chrome 扩展页，开启「开发者模式」后直接把 <code>chrome-extension</code> 文件夹拖进页面即可。
+          <strong>一键自动安装并启动后台 Chrome：</strong>自动调用官方 CDP 加载扩展并创建独立持久化配置（不干扰日常 Chrome，首次登录一次 AI 账号即可长期记住）。
         </div>
         <div class="row">
-          <button class="btn primary sm" id="btnOneClickExt" ${state.busy ? "disabled" : ""}>打开扩展目录与 Chrome</button>
-          <button class="btn sm" id="btnCheckNow" ${state.busy ? "disabled" : ""}>检测连接</button>
+          <button class="btn primary sm" id="btnAutoLaunch" ${state.busy ? "disabled" : ""}>一键自动安装并启动 Chrome</button>
+          <button class="btn sm" id="btnOneClickExt" ${state.busy ? "disabled" : ""}>手动拖入日常 Chrome</button>
+          <button class="btn sm ghost" id="btnCheckNow" ${state.busy ? "disabled" : ""}>检测</button>
         </div>
       </div>
     `;
+    document.getElementById("btnAutoLaunch").onclick = async () => {
+      toast("正在拉起专用 Chrome 并自动安装扩展…");
+      const res = await callTool("app_launch_chrome", {});
+      if (res && res.ok) {
+        const firstRun = res.result && res.result.first_run;
+        toast(firstRun ? "Chrome 扩展已自动装好并连上！请在新窗口登录一次 Gemini/ChatGPT/Grok" : "专用 Chrome 已启动并自动连接！");
+        await refresh();
+      } else {
+        toast((res && res.error) || "自动启动失败，可尝试手动拖入日常 Chrome");
+      }
+    };
     document.getElementById("btnOneClickExt").onclick = async () => {
       const res = await callTool("app_open_chrome_installer");
       toast(res && res.ok ? "已打开 Finder 与 Chrome 扩展页，开启开发者模式后直接拖入文件夹即可" : (res && res.error) || "请手动打开 chrome://extensions");

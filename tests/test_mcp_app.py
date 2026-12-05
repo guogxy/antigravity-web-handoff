@@ -102,6 +102,7 @@ class McpAppServerTests(unittest.TestCase):
         for app_tool in (
             "app_get_dashboard",
             "app_wait_update",
+            "app_launch_chrome",
             "app_stage_attachment",
             "app_open_chrome_installer",
             "app_apply_patch",

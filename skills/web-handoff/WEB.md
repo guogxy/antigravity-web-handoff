@@ -2,11 +2,13 @@
 
 Web Handoff v2 通过内置的 **Antigravity 图形化工作台（MCP App）+ Chrome MV3 后台扩展 + 分片 Native Messaging 桥接**，直接在后台标签页驱动已登录的 Gemini、ChatGPT 和 Grok，**全程不抢焦点、不弹系统文件框、不覆盖系统剪贴板**，并用 **1–8 编号彩色标签页组（Tab Groups）** 清晰归类并行任务。
 
-## 一次启用（2 步）
+## 一键安装并启动（免开开发者模式、免拖文件夹）
 
-1. 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**（或左侧栏 **`Web Handoff`**），若尚未连接扩展，直接点顶部 **「打开扩展目录与 Chrome」** 按钮（自动注册 Native Messaging 宿主、在 Finder 选中 `chrome-extension` 并打开 `chrome://extensions`）。
-2. 在 Chrome 扩展页开启右上角 **开发者模式**，将 `chrome-extension` 文件夹直接拖进页面即完成永久绑定。
-   - 命令行等价操作：`python3 "$SCRIPT" chrome-setup` + `python3 "$SCRIPT" chrome-status`。
+- **推荐：一键自动启动专用后台 Chrome**：
+  - 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**，直接点击 **「一键自动安装并启动 Chrome」**（或命令行执行 `python3 "$SCRIPT" chrome-launch`）。
+  - 它会使用 Chrome 官方 CDP `Extensions.loadUnpacked`（`--remote-debugging-pipe` + 独立持久化配置 `~/.config/web-handoff/chrome-profile`）自动加载扩展并连上 Native Messaging 桥接，**不干扰日常 Chrome 窗口**；仅首次启动时登录一次 Gemini / ChatGPT / Grok 即可长期记住。
+- **可选：使用日常主 Chrome 账号**：
+  - 若想复用已有日常 Chrome 的登录态，可点工作台 **「手动拖入日常 Chrome」**（在 `chrome://extensions` 开启开发者模式后把 `chrome-extension` 文件夹拖入一次即可）。
 
 ## 1–8 编号标签页组与目标格式
 
