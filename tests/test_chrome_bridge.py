@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -19,6 +20,16 @@ sys.path.insert(0, str(SCRIPTS))
 import browser_handoff
 import chrome_bridge
 import chrome_native_host
+
+
+def find_node():
+    found = shutil.which("node")
+    if found:
+        return found
+    for candidate in (Path.home() / ".local" / "bin" / "node", Path("/opt/homebrew/bin/node"), Path("/usr/local/bin/node")):
+        if candidate.is_file():
+            return str(candidate)
+    return "node"
 
 
 def write_native_frame(fd, obj):
@@ -364,7 +375,7 @@ assert.ok(md.includes('在 `await` 期间发生重入。'), md);
 assert.ok(md.includes('```diff\n--- a/a.swift'), md);
 console.log('NODE_DOM_DRIVER_OK');
 """
-        res = subprocess.run(["node", "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
+        res = subprocess.run([find_node(), "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertIn("NODE_DOM_DRIVER_OK", res.stdout)
 
@@ -399,6 +410,207 @@ console.log('NODE_DOM_DRIVER_OK');
         self.assertIn("Output format: skip greetings", p1)
         p2 = planned["targets"]["chrome/2/chatgpt"]["prompt"]
         self.assertIn("+let count = 99", p2)
+
+    def test_chunked_native_messaging_transfers_over_1mib_attachment_without_hitting_chrome_limit(self):
+        # Create a ~1.57 MiB binary screenshot (~2.1 MiB base64) exceeding Chrome's 1 MiB host->extension limit.
+        big_png = self.root / "big-screenshot.png"
+        raw_bytes = b"\x89PNG\r\n\x1a\n" + (b"ABCDEFGH01234567" * 98304)
+        big_png.write_bytes(raw_bytes)
+        expected_sha = hashlib.sha256(raw_bytes).hexdigest()
+
+        ext_to_host_r, ext_to_host_w = os.pipe()
+        host_to_ext_r, host_to_ext_w = os.pipe()
+        sock_path = self.root / "xdg" / "web-handoff" / "bridges" / "host-88888.sock"
+
+        host = chrome_native_host.NativeMessagingHost(
+            stdin_buf=os.fdopen(ext_to_host_r, "rb", buffering=0),
+            stdout_buf=os.fdopen(host_to_ext_w, "wb", buffering=0),
+            sock_path=sock_path,
+        )
+        host_thread = threading.Thread(target=host.run, daemon=True)
+        host_thread.start()
+
+        observed = {"chunk_frames": 0, "max_frame_bytes": 0, "received_sha": None, "received_name": None}
+        chunk_buffers = {}
+
+        def read_raw_frame(fd):
+            header = b""
+            while len(header) < 4:
+                c = os.read(fd, 4 - len(header))
+                if not c:
+                    return None, 0
+                header += c
+            length = struct.unpack("<I", header)[0]
+            body = b""
+            while len(body) < length:
+                c = os.read(fd, length - len(body))
+                if not c:
+                    return None, 0
+                body += c
+            return json.loads(body.decode("utf-8")), length
+
+        def fake_ext():
+            write_native_frame(ext_to_host_w, {"event": "hello", "extension_id": chrome_bridge.EXTENSION_ID, "version": "2.0.0"})
+            while True:
+                msg, frame_len = read_raw_frame(host_to_ext_r)
+                if msg is None:
+                    break
+                observed["max_frame_bytes"] = max(observed["max_frame_bytes"], frame_len)
+                if msg.get("__chunked"):
+                    observed["chunk_frames"] += 1
+                    tid = msg["transfer_id"]
+                    buf = chunk_buffers.setdefault(tid, [None] * msg["total"])
+                    buf[msg["index"]] = msg["data"]
+                    if not all(part is not None for part in buf):
+                        continue
+                    del chunk_buffers[tid]
+                    msg = json.loads("".join(buf))
+                req_id = msg.get("request_id")
+                action = msg.get("action")
+                if action in ("ping", "status"):
+                    payload = {"connected": True, "extension_id": chrome_bridge.EXTENSION_ID, "extension_version": "2.0.0", "window_count": 1, "groups": {}}
+                elif action == "send":
+                    atts = msg.get("attachments") or []
+                    if atts:
+                        observed["received_name"] = atts[0]["name"]
+                        decoded = base64.b64decode(atts[0]["base64"])
+                        observed["received_sha"] = hashlib.sha256(decoded).hexdigest()
+                    payload = {
+                        "target": msg["target"],
+                        "group": msg["group"],
+                        "tab_id": 501,
+                        "chat_url": "https://gemini.google.com/app/chunked-ok",
+                        "outcome": "sent",
+                        "identity": "u@example.invalid",
+                        "receipt": "Uploaded 1.5MB screenshot via chunked bridge.",
+                    }
+                else:
+                    payload = {"outcome": "error"}
+                write_native_frame(ext_to_host_w, {"request_id": req_id, "ok": True, "payload": payload})
+
+        ext_thread = threading.Thread(target=fake_ext, daemon=True)
+        ext_thread.start()
+        try:
+            for _ in range(40):
+                if sock_path.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(sock_path.exists())
+            sent = self.cli(
+                "send",
+                "--repo", str(self.repo),
+                "--target", "1/gemini",
+                "--question", "Inspect this big screenshot",
+                "--attach", str(big_png),
+                "--current-accounts",
+            )
+            self.assertTrue(sent["all_sent"])
+            self.assertGreaterEqual(observed["chunk_frames"], 4)
+            self.assertLess(observed["max_frame_bytes"], 1024 * 1024)
+            self.assertEqual(observed["received_name"], "big-screenshot.png")
+            self.assertEqual(observed["received_sha"], expected_sha)
+        finally:
+            try:
+                os.close(ext_to_host_w)
+            except OSError:
+                pass
+            host.shutdown()
+            try:
+                os.close(host_to_ext_r)
+            except OSError:
+                pass
+            host_thread.join(timeout=3)
+            ext_thread.join(timeout=3)
+            for stream in (host.stdin_buf, host.stdout_buf):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def test_dom_driver_attach_files_and_ready_check_in_node(self):
+        script = r"""
+const assert = require('assert');
+global.File = class File {
+  constructor(parts, name, opts) { this.parts = parts; this.name = name; this.type = (opts && opts.type) || ''; }
+};
+global.DataTransfer = class DataTransfer {
+  constructor() { this._files = []; this.items = { add: (f) => this._files.push(f) }; }
+  get files() { return this._files; }
+};
+global.Event = class Event { constructor(type, opts) { this.type = type; this.opts = opts; } };
+global.DragEvent = class DragEvent extends global.Event {
+  constructor(type, opts) { super(type, opts); this.dataTransfer = opts && opts.dataTransfer; }
+};
+global.ClipboardEvent = class ClipboardEvent extends global.Event {
+  constructor(type, opts) { super(type, opts); this.clipboardData = opts && opts.clipboardData; }
+};
+
+const d = require(process.argv[1]);
+const events = [];
+const fileInput = {
+  disabled: false, multiple: true, accept: '', files: null,
+  dispatchEvent(e) { events.push(['input', e.type]); }
+};
+const composer = {
+  nodeType: 1,
+  tagName: 'TEXTAREA',
+  offsetWidth: 400, offsetHeight: 60,
+  getBoundingClientRect() { return { width: 400, height: 60 }; },
+  getAttribute() { return null; },
+  focus() {},
+  closest() { return form; },
+  dispatchEvent(e) { events.push(['composer', e.type, e.clipboardData ? e.clipboardData.files.length : 0]); }
+};
+const form = {
+  innerText: 'bug.png uploaded',
+  querySelectorAll(sel) {
+    if (sel.includes('input[type="file"]')) return [fileInput];
+    if (sel.includes('progressbar')) return [];
+    if (sel === 'button') return [];
+    if (sel.includes('img')) return [];
+    return [];
+  },
+  dispatchEvent(e) { events.push(['form', e.type, e.dataTransfer ? e.dataTransfer.files.length : 0]); }
+};
+const doc = {
+  body: form,
+  querySelector(sel) { return sel === '#prompt-textarea' ? composer : null; },
+  querySelectorAll(sel) {
+    if (sel.includes('input[type="file"]')) return [fileInput];
+    return [composer];
+  }
+};
+
+const sample = [{ name: 'bug.png', mime: 'image/png', base64: Buffer.from('PNGDATA').toString('base64') }];
+
+// 1. Native <input type="file">
+const r1 = d.attachFiles('chatgpt', sample, doc);
+assert.strictEqual(r1.ok, true);
+assert.strictEqual(r1.method, 'file-input');
+assert.strictEqual(fileInput.files.length, 1);
+assert.strictEqual(fileInput.files[0].name, 'bug.png');
+
+// 2. Synthetic DragEvent drop fallback
+const r2 = d.attachFiles('chatgpt', sample, doc, { skipFileInput: true });
+assert.strictEqual(r2.ok, true);
+assert.strictEqual(r2.method, 'synthetic-drop');
+assert.ok(events.some((e) => e[0] === 'form' && e[1] === 'drop' && e[2] === 1));
+
+// 3. Synthetic ClipboardEvent paste fallback
+const r3 = d.attachFiles('chatgpt', sample, doc, { skipFileInput: true, skipDrop: true });
+assert.strictEqual(r3.ok, true);
+assert.strictEqual(r3.method, 'synthetic-paste');
+assert.ok(events.some((e) => e[0] === 'composer' && e[1] === 'paste' && e[2] === 1));
+
+// 4. checkAttachmentsReady detects matched filename and zero active progressbar
+const ready = d.checkAttachmentsReady('chatgpt', ['bug.png'], doc);
+assert.strictEqual(ready.ready, true);
+assert.strictEqual(ready.matched, 1);
+console.log('NODE_ATTACH_OK');
+"""
+        res = subprocess.run([find_node(), "-e", script, str(EXT_DIR / "dom_driver.js")], text=True, capture_output=True, timeout=15)
+        self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+        self.assertIn("NODE_ATTACH_OK", res.stdout)
 
 
 if __name__ == "__main__":

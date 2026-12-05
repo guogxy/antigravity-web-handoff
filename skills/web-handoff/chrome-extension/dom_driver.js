@@ -717,6 +717,124 @@
     };
   }
 
+  function base64ToUint8Array(b64) {
+    const bin = typeof atob === "function" ? atob(b64) : Buffer.from(b64, "base64").toString("binary");
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function buildFiles(attachments) {
+    const files = [];
+    for (const item of attachments || []) {
+      if (!item || !item.name || !item.base64) continue;
+      const bytes = base64ToUint8Array(item.base64);
+      const mime = item.mime || "application/octet-stream";
+      files.push(new File([bytes], item.name, { type: mime, lastModified: Date.now() }));
+    }
+    return files;
+  }
+
+  function findFileInput(doc, composer) {
+    const d = doc || document;
+    const scope =
+      (composer &&
+        (composer.closest("form, .input-area-container, .bottom-container, [data-testid='composer-background']") ||
+          composer.parentElement)) ||
+      null;
+    const pick = (list) =>
+      list.find((el) => el.multiple || !el.accept || el.accept.includes("*") || el.accept.includes(".pdf")) || list[0] || null;
+    if (scope) {
+      const scoped = Array.from(scope.querySelectorAll('input[type="file"]')).filter((el) => !el.disabled);
+      if (scoped.length) return pick(scoped);
+    }
+    const inputs = Array.from(d.querySelectorAll('input[type="file"]')).filter((el) => !el.disabled);
+    return inputs.length ? pick(inputs) : null;
+  }
+
+  function attachFiles(service, attachments, doc, opts) {
+    const d = doc || document;
+    const options = opts || {};
+    const files = buildFiles(attachments);
+    if (!files.length) return { ok: true, count: 0, method: "none" };
+    if (typeof DataTransfer === "undefined") {
+      return { ok: false, error: "Browser DataTransfer API is unavailable." };
+    }
+
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    const composer = findComposer(service, d);
+
+    // Strategy 1: Native <input type="file"> (zero OS file dialog, zero focus change).
+    if (!options.skipFileInput) {
+      const input = findFileInput(d, composer);
+      if (input) {
+        try {
+          input.files = dt.files;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, count: files.length, method: "file-input" };
+        } catch (_) {}
+      }
+    }
+
+    // Strategy 2: Synthetic DragEvent('drop') on composer / form dropzone (works on Gemini, ChatGPT, Grok).
+    const dropTarget =
+      (composer && (composer.closest("form, .input-area-container, [data-testid='composer-background']") || composer)) ||
+      d.body;
+    if (!options.skipDrop && dropTarget && typeof DragEvent !== "undefined") {
+      try {
+        for (const type of ["dragenter", "dragover", "drop"]) {
+          dropTarget.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+        }
+        return { ok: true, count: files.length, method: "synthetic-drop" };
+      } catch (_) {}
+    }
+
+    // Strategy 3: Synthetic ClipboardEvent('paste') on composer (great for PNG/JPG screenshots).
+    if (composer && typeof ClipboardEvent !== "undefined") {
+      try {
+        composer.focus({ preventScroll: true });
+        composer.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+        return { ok: true, count: files.length, method: "synthetic-paste" };
+      } catch (_) {}
+    }
+
+    return { ok: false, error: "No file input or drop target accepted native attachments." };
+  }
+
+  function checkAttachmentsReady(service, expectedNames, doc) {
+    const d = doc || document;
+    const composer = findComposer(service, d);
+    const scope =
+      (composer &&
+        (composer.closest("form, .input-area-container, .bottom-container, [data-testid='composer-background']") ||
+          composer.parentElement)) ||
+      d.body;
+    if (!scope) return { ready: false, uploading: false, matched: 0 };
+
+    const uploading = Array.from(
+      scope.querySelectorAll('[role="progressbar"], .uploading, [data-testid*="uploading"], mat-progress-spinner, circle.animate-spin')
+    ).some(isVisible);
+
+    const scopeText = (scope.innerText || scope.textContent || "").toLowerCase();
+    let matched = 0;
+    for (const name of expectedNames || []) {
+      const base = String(name || "").toLowerCase();
+      if (base && scopeText.includes(base)) matched++;
+    }
+    const hasRemoveBtn = Array.from(scope.querySelectorAll("button")).some((btn) => {
+      if (!isVisible(btn)) return false;
+      return elementLabels(btn).some((l) => {
+        const low = l.toLowerCase();
+        return low.includes("remove") || low.includes("delete") || low.includes("移除") || low.includes("删除");
+      });
+    });
+    const hasPreviewImg = Array.from(scope.querySelectorAll('img[src^="blob:"], img[src^="data:image"]')).some(isVisible);
+    const detected = matched > 0 || hasRemoveBtn || hasPreviewImg;
+    return { ready: detected && !uploading, uploading, detected, matched };
+  }
+
   const api = {
     norm,
     draftMatches,
@@ -728,6 +846,8 @@
     isComposerBlank,
     detectAccount,
     insertPrompt,
+    attachFiles,
+    checkAttachmentsReady,
     findSendButton,
     isGenerating,
     domToMarkdown,

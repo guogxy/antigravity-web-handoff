@@ -1,5 +1,9 @@
 #!/usr/bin/python3
-"""Chrome Native Messaging host bridging Antigravity Web Handoff to the background Chrome extension."""
+"""Chrome Native Messaging host bridging Antigravity Web Handoff to the background Chrome extension.
+
+Automatically chunks outbound host->extension messages larger than 700 KB so multi-MB
+screenshots, PDFs, and large source attachments safely pass Chrome's 1 MiB Native Messaging limit.
+"""
 
 import json
 import os
@@ -10,6 +14,10 @@ import sys
 import threading
 import time
 import uuid
+
+
+MAX_DIRECT_BYTES = 700_000
+CHUNK_CHARS = 500_000
 
 
 def bridge_dir():
@@ -31,19 +39,39 @@ class NativeMessagingHost:
         self.extension_info = {"pid": os.getpid(), "sock": str(self.sock_path), "started_at": int(time.time())}
         self.server_sock = None
 
-    def send_to_chrome(self, message):
-        encoded = json.dumps(message, ensure_ascii=False).encode("utf-8")
+    def _write_frame_unlocked(self, obj):
+        encoded = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         frame = struct.pack("<I", len(encoded)) + encoded
+        self.stdout_buf.write(frame)
+        self.stdout_buf.flush()
+
+    def send_to_chrome(self, message):
+        raw_text = json.dumps(message, ensure_ascii=False)
+        raw_bytes = raw_text.encode("utf-8")
         with self.write_lock:
-            self.stdout_buf.write(frame)
-            self.stdout_buf.flush()
+            if len(raw_bytes) <= MAX_DIRECT_BYTES:
+                frame = struct.pack("<I", len(raw_bytes)) + raw_bytes
+                self.stdout_buf.write(frame)
+                self.stdout_buf.flush()
+                return
+            transfer_id = uuid.uuid4().hex
+            pieces = [raw_text[i : i + CHUNK_CHARS] for i in range(0, len(raw_text), CHUNK_CHARS)]
+            total = len(pieces)
+            for idx, piece in enumerate(pieces):
+                self._write_frame_unlocked({
+                    "__chunked": True,
+                    "transfer_id": transfer_id,
+                    "index": idx,
+                    "total": total,
+                    "data": piece,
+                })
 
     def read_from_chrome(self):
         raw_len = self.stdin_buf.read(4)
         if not raw_len or len(raw_len) < 4:
             return None
         msg_len = struct.unpack("<I", raw_len)[0]
-        if msg_len == 0 or msg_len > 32 * 1024 * 1024:
+        if msg_len == 0 or msg_len > 64 * 1024 * 1024:
             return None
         chunks = []
         remaining = msg_len
@@ -76,9 +104,10 @@ class NativeMessagingHost:
 
     def handle_client(self, conn):
         try:
-            conn.settimeout(150.0)
+            conn.settimeout(160.0)
             data = bytearray()
-            while len(data) < 16 * 1024 * 1024:
+            # Support up to 48 MiB over local Unix socket for base64-encoded screenshot/PDF/large-file payloads.
+            while len(data) < 48 * 1024 * 1024:
                 chunk = conn.recv(65536)
                 if not chunk:
                     break

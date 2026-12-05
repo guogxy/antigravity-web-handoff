@@ -2,15 +2,15 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-web-handoff",
   "displayName": "Web Handoff",
-  "version": "1.3.0-beta.1",
+  "version": "2.0.0",
   "logo": "assets/logo.svg",
-  "description": "Background Chrome Tab Groups (1-8) controller for Antigravity: split tasks across signed-in Gemini, ChatGPT, and Grok tabs without stealing focus, collect Markdown replies as candidate patches, follow up in-thread, and verify locally.",
+  "description": "Graphical workbench and background Chrome Tab Groups (1-8) controller for Antigravity: dispatch tasks with native screenshot/large-file attachments across signed-in Gemini, ChatGPT, and Grok tabs without stealing focus, collect Markdown replies & verified diffs, follow up in-thread, and verify locally.",
   "repository": "https://github.com/guogxy/antigravity-web-handoff",
   "homepage": "https://guogxy.github.io/antigravity-web-handoff/",
   "license": "MIT",
   "suggestedPrompts": [
     "/web-handoff 用后台 Chrome 1 号分组 Gemini 查并发竞态、2 号分组 ChatGPT 写修复 diff，收回两份结果并在本地验证。",
-    "/web-handoff 初始化 Chrome 1-8 编号标签页组并检查后台扩展连接状态。",
-    "/web-handoff 把 Chrome 1-8 分组全部折叠，或帮我切到 2 号分组查看回复。"
+    "/web-handoff 把这张报错截图和主实现文件发给 1 号 Gemini 和 2 号 ChatGPT，回收可直接应用的修复补丁。",
+    "/web-handoff 初始化 Chrome 1-4 编号标签页组并检查后台扩展连接状态。"
   ]
 }

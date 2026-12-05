@@ -200,6 +200,29 @@ textarea { resize: vertical; line-height: 1.55; }
 }
 .g-foot { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
 
+/* Native Attachment Dropzone & Chips */
+.drop-wrap { position: relative; border-radius: var(--radius-sm); transition: box-shadow 0.14s ease; }
+.drop-wrap.dragover textarea {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: var(--accent-soft);
+}
+.att-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.att-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 8px 3px 5px; border-radius: 7px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 11.5px; max-width: 240px;
+}
+.att-thumb { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
+.att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.att-size { color: var(--text-3); font-size: 10.5px; flex-shrink: 0; }
+.att-rm {
+  appearance: none; border: none; background: transparent; color: var(--text-3);
+  cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1;
+}
+.att-rm:hover { color: var(--err); }
+
 /* Advanced Disclosure */
 .adv-box {
   margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);

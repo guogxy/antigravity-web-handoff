@@ -23,6 +23,7 @@ let nativePort = null;
 let reconnectTimer = null;
 let connectedAt = null;
 let lastError = null;
+const chunkBuffers = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -276,6 +277,64 @@ async function locateConversationTab(req) {
   return null;
 }
 
+async function attachFilesInTab(tabId, service, attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) {
+    return { ok: true, count: 0, method: "none" };
+  }
+  const names = attachments.map((a) => a.name).filter(Boolean);
+  let res = await runInTab(
+    tabId,
+    (svc, list, opts) => {
+      const d = globalThis.__webHandoffDriver;
+      return d ? d.attachFiles(svc, list, document, opts) : { ok: false, error: "DOM driver not loaded." };
+    },
+    [service, attachments, {}]
+  );
+  if (!res || !res.ok) {
+    return { ok: false, error: (res && res.error) || "Failed to attach files in background tab." };
+  }
+  // Wait up to 16s for previews to appear and upload spinners to finish before sending.
+  // If file-input produced zero reaction after 2.2s, cascade once to synthetic-drop (and paste if needed).
+  const startedAt = Date.now();
+  const deadline = startedAt + 16000;
+  let fallbackAttempted = false;
+  let lastState = null;
+  while (Date.now() < deadline) {
+    lastState = await runInTab(
+      tabId,
+      (svc, expectedNames) => {
+        const d = globalThis.__webHandoffDriver;
+        return d ? d.checkAttachmentsReady(svc, expectedNames, document) : { ready: false };
+      },
+      [service, names]
+    );
+    if (lastState && lastState.ready) {
+      return { ok: true, count: attachments.length, method: res.method };
+    }
+    if (!fallbackAttempted && Date.now() - startedAt > 2200 && lastState && !lastState.detected && !lastState.uploading) {
+      fallbackAttempted = true;
+      const nextOpts = res.method === "file-input" ? { skipFileInput: true } : { skipFileInput: true, skipDrop: true };
+      const retryRes = await runInTab(
+        tabId,
+        (svc, list, opts) => {
+          const d = globalThis.__webHandoffDriver;
+          return d ? d.attachFiles(svc, list, document, opts) : { ok: false };
+        },
+        [service, attachments, nextOpts]
+      );
+      if (retryRes && retryRes.ok) {
+        res = retryRes;
+      }
+    }
+    await sleep(350);
+  }
+  if (lastState && lastState.uploading) {
+    return { ok: false, error: "Attachment upload was still in progress after 16s." };
+  }
+  // Fallback: if drop/paste triggered without matching chip text, allow a brief settle if method succeeded.
+  return { ok: true, count: attachments.length, method: res.method, unverifiedChip: true };
+}
+
 async function handleSend(req) {
   const service = req.service;
   const target = req.target;
@@ -396,6 +455,15 @@ async function handleSend(req) {
 
   const tabId = prep.tab.id;
   const identity = prep.identity;
+  const attachments = Array.isArray(req.attachments) ? req.attachments : [];
+
+  if (attachments.length) {
+    const up = await attachFilesInTab(tabId, service, attachments);
+    if (!up.ok) {
+      await saveSlotStatus(groupNum, { jobId, target, service, tabId, status: "not-sent", detail: up.error });
+      return { target, group: groupNum, tab_id: tabId, outcome: "not-sent", identity, receipt: "", detail: up.error };
+    }
+  }
 
   const insertRes = await runInTab(
     tabId,
@@ -722,6 +790,14 @@ async function handleFollowup(req) {
   }
 
   const identity = pre.identity;
+  const attachments = Array.isArray(req.attachments) ? req.attachments : [];
+  if (attachments.length) {
+    const up = await attachFilesInTab(tab.id, service, attachments);
+    if (!up.ok) {
+      return { target, group: groupNum, tab_id: tab.id, chat_url: tab.url, round, outcome: "not-sent", identity, receipt: "", detail: up.error };
+    }
+  }
+
   const ins = await runInTab(
     tab.id,
     (svc, text) => {
@@ -992,8 +1068,31 @@ function connectNativeHost() {
     connectedAt = new Date().toISOString();
     lastError = null;
 
-    port.onMessage.addListener(async (message) => {
-      if (!message || typeof message !== "object") return;
+    port.onMessage.addListener(async (rawMessage) => {
+      if (!rawMessage || typeof rawMessage !== "object") return;
+      let message = rawMessage;
+      if (rawMessage.__chunked) {
+        const tid = rawMessage.transfer_id;
+        const total = Number(rawMessage.total || 0);
+        const idx = Number(rawMessage.index || 0);
+        if (!tid || total <= 0 || idx < 0 || idx >= total) return;
+        let buf = chunkBuffers.get(tid);
+        if (!buf) {
+          buf = { parts: new Array(total), received: 0 };
+          chunkBuffers.set(tid, buf);
+        }
+        if (buf.parts[idx] === undefined) {
+          buf.parts[idx] = String(rawMessage.data || "");
+          buf.received += 1;
+        }
+        if (buf.received < total) return;
+        chunkBuffers.delete(tid);
+        try {
+          message = JSON.parse(buf.parts.join(""));
+        } catch (_) {
+          return;
+        }
+      }
       const reqId = message.request_id;
       let payload;
       try {

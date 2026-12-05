@@ -1,16 +1,12 @@
-# 后台 Chrome 1–8 标签页组派单与闭环验证
+# 后台 Chrome 1–8 标签页组、原生附件上传与闭环验证手册
 
-Web Handoff 通过内置的 **Chrome MV3 后台扩展 + Native Messaging 本地桥接**，直接在后台标签页操作已登录的 Gemini、ChatGPT 和 Grok，**全程不抢焦点、不弹窗口、不覆盖系统剪贴板**，并用 **1–8 编号彩色标签页组（Tab Groups）** 归类各路并行任务，方便你在 Chrome 标签栏一眼识别和随时切换。
+Web Handoff v2 通过内置的 **Antigravity 图形化工作台（MCP App）+ Chrome MV3 后台扩展 + 分片 Native Messaging 桥接**，直接在后台标签页驱动已登录的 Gemini、ChatGPT 和 Grok，**全程不抢焦点、不弹系统文件框、不覆盖系统剪贴板**，并用 **1–8 编号彩色标签页组（Tab Groups）** 清晰归类并行任务。
 
-## 一次启用（3 步）
+## 一次启用（2 步）
 
-1. 注册本机 Chrome Native Messaging 宿主清单（`Install.command` 会自动执行，也可手动运行）：
-   ```sh
-   python3 "$SCRIPT" chrome-setup
-   ```
-2. 打开 Chrome 地址栏进入 `chrome://extensions`，开启右上角 **开发者模式**，点击 **加载已解压的扩展程序**，选择已安装插件内的 `chrome-extension` 目录：
-   `~/.gemini/config/plugins/antigravity-web-handoff/skills/web-handoff/chrome-extension`
-3. 运行 `python3 "$SCRIPT" chrome-status`，看到 `"connected": true` 即后台通道就绪！点击 Chrome 工具栏里的 **Web Handoff** 图标还能直接看到 `1–8` 分组面板并一键折叠/切换。
+1. 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**（或左侧栏 **`Web Handoff`**），若尚未连接扩展，直接点顶部 **「打开扩展目录与 Chrome」** 按钮（自动注册 Native Messaging 宿主、在 Finder 选中 `chrome-extension` 并打开 `chrome://extensions`）。
+2. 在 Chrome 扩展页开启右上角 **开发者模式**，将 `chrome-extension` 文件夹直接拖进页面即完成永久绑定。
+   - 命令行等价操作：`python3 "$SCRIPT" chrome-setup` + `python3 "$SCRIPT" chrome-status`。
 
 ## 1–8 编号标签页组与目标格式
 
@@ -25,86 +21,97 @@ Web Handoff 通过内置的 **Chrome MV3 后台扩展 + Native Messaging 本地�
 | `7` | 紫（purple） | `chrome/7/grok`（或 `7/grok`） | `gemini` / `chatgpt` / `grok` |
 | `8` | 红（red） | `chrome/8/chatgpt`（或 `8/chatgpt`） | `gemini` / `chatgpt` / `grok` |
 
-- 未指定分组号而直接写 `chrome/gemini` / `chrome/chatgpt` 时，若后台扩展已连接会自动走后台通道（默认落入 `1` / `2` 号分组），绝不切前台窗口。
-- 常用多组协作时可保存默认目标：
+- 省略分组号直接写 `chrome/gemini` / `chrome/chatgpt` / `chrome/grok` 时，自动落入默认分组 `1` / `2` / `3`。
+- 保存常用默认目标：
   ```sh
   python3 "$SCRIPT" defaults --target 1/gemini --target 2/chatgpt --target 3/gemini --target 4/chatgpt
   ```
-- 分组管理命令：
+- 分组快捷管理：
   ```sh
   python3 "$SCRIPT" chrome-groups --init 1-4        # 后台预建 1-4 号折叠分组
   python3 "$SCRIPT" chrome-groups --list            # 查看 1-8 号分组与内部标签页
-  python3 "$SCRIPT" chrome-groups --focus 2         # 仅在你主动想看时展开并切到 2 号分组
+  python3 "$SCRIPT" chrome-groups --focus 2         # 仅在你主动查看时展开并切入 2 号分组
   python3 "$SCRIPT" chrome-groups --collapse-all    # 把 1-8 号分组一键折叠成紧凑数字徽标
   python3 "$SCRIPT" chrome-groups --close 3         # 关闭 3 号分组内的全部标签页
   ```
 
-## 1. 按 1–8 分组拆题并后台并行派单（`send` / `start`）
+## 原生附件上传（截图 / PDF / >16 KB 长文件）
+
+Web Handoff v2 彻底解决了大文件截断与截图无法上传的问题，且**全程后台静默，不弹出系统文件选择框**：
+
+- **自动突破 Chrome 1 MiB 通道限制**：`chrome_native_host.py` 自动对超过 700 KB 的消息按 500 KB 分片，Chrome 扩展 `background.js` 无损重组后，通过 `DataTransfer` 注入 `<input type="file">` / 合成 `drop` / 合成 `paste` 事件完成原生上传，并自动等待预览芯片出现且上传进度条结束后再发送文字。
+- **三种添加方式**：
+  1. **图形化工作台**：在输入框直接 **`Cmd+V` 粘贴截图**、**拖拽文件**到输入框，或点 **`📎 截图 / 文件`** 按钮选择（单文件 `<= 12 MB`，单轮最多 8 个）。
+  2. **命令行 `--attach`**：支持在 `start` / `plan` / `send` / `followup` 任意命令重复传参：
+     ```sh
+     python3 "$SCRIPT" send --repo "$PROJECT" \
+       --target 1/gemini --target 2/chatgpt \
+       --attach /path/to/bug-screenshot.png \
+       --attach /path/to/crash-report.pdf \
+       --question "结合截图和崩溃日志定位根因并给出修复 diff" \
+       --current-accounts --collect --wait 180 --compact
+     ```
+  3. **超 16 KB 自动升级（零截断）**：在 `--tasks-file` 的 `context_files` 中：
+     - 写带行号的片段（如 `Sources/ImageCache.swift:1-80`）→ 零额度本地切片内联；
+     - 写小于 `16 KB` 的小文本文件 → 零额度本地内联；
+     - 写 **超过 `16 KB` 的长源码/日志** 或 **图片/PDF 等二进制文件** → **自动升级为原生附件直传**，不再截断任何一行代码！
+
+## 1. 多分组拆题、真并发派单与省额回收（`send`）
 
 ```json
 {
   "question": "审查并修复 ImageCache.swift 的并发重复加载问题",
+  "shared_attachments": ["/path/to/profiler-screenshot.png"],
+  "shared_context_files": ["Sources/ImageCache.swift"],
   "subtasks": {
     "chrome/1/gemini": {
       "role": "并发契约审查",
       "question": "找出 ImageCache.swift 在 await 前后的 actor 重入竞态和触发时序。",
-      "context_files": ["Sources/ImageCache.swift"],
-      "inline_files": true,
       "acceptance": "指出竞态点与最小修复约束"
     },
     "chrome/2/chatgpt": {
       "role": "修复补丁生成",
       "question": "输出可直接 git apply 的 unified diff，用 in-flight Task 合并同一 key 的并发请求。",
-      "context_files": ["Sources/ImageCache.swift"],
-      "inline_files": true,
       "acceptance": "提供完整 ```diff 代码块"
     },
-    "chrome/3/chatgpt": {
-      "role": "异常与取消检查",
-      "question": "列出 loader 抛错和 Task 取消时的 3 条关键清理要点。",
-      "context_files": ["Sources/ImageCache.swift"],
-      "inline_files": true
-    },
-    "chrome/4/gemini": {
-      "role": "测试审查",
-      "question": "审查 Tests/verify_cache.swift 是否能稳定复现竞态并建议补充断言。",
-      "context_files": ["Sources/ImageCache.swift", "Tests/verify_cache.swift"],
-      "inline_files": true
+    "chrome/3/grok": {
+      "role": "测试与边界检查",
+      "question": "检查取消与抛错路径，补充最小回归测试。",
+      "context_files": ["Tests/verify_cache.swift:1-120"]
     }
   }
 }
 ```
 
 ```sh
-# 后台创建 1/2/3/4 号分组标签页并派单（默认保持折叠，不打断你当前操作），并行生成后自动回收
+# 真并发发送到各后台分组，自动并发轮询并在完成后输出超精简 JSON（指向 summary.md 与通过校验的 diff）
 python3 "$SCRIPT" send --repo "$PROJECT" --tasks-file "$TASKS_JSON" \
-  --current-accounts --collect --wait 180
+  --current-accounts --collect --wait 240 --compact
 ```
 
-## 2. 防截断 DOM Markdown 回收与候选补丁（`collect` / `import-reply`）
+## 2. 防截断 DOM Markdown 回收、摘要与候选补丁（`collect` / `digest`）
 
-- 后台扩展直接在目标标签页 DOM 中判断生成状态（无活动 Stop 按钮 + 本轮 Copy 控件已渲染 + 间隔 1.2 秒两次快照一致），然后直接将助手消息 DOM 无损转换为 Markdown（保留代码块语言标识、表格、列表，自动过滤思考过程折叠区），**不触碰剪贴板**。
-- 超时仍在生成时返回 `"status": "generating"`，不会把半截回复记为成功。
-- 原始回复写入 `.git/ios-handoff/browser-jobs/<JOB_ID>/replies/`，代码块与 unified diff 自动提取到 `candidates/` 并执行只读 `git apply --check`，绝不盲目覆盖源码。
+- 后台扩展直接检查目标标签页 DOM（无活动 Stop 按钮 + 本轮 Copy 按钮已渲染 + 间隔 1.2 秒两次快照一致），然后无损将助手回复 DOM 转为 Markdown（保留代码块语言标识、表格、列表，自动过滤折叠思考区）。
+- 所有结果隔离保存在 `.git/web-handoff/jobs/<JOB_ID>/`：
+  - `summary.md`：本地生成的省额汇总摘要（含各组 TL;DR、附件列表和通过 `git apply --check` 的补丁路径）；
+  - `replies/<slug>-round-<N>.md`：完整无损回复；
+  - `candidates/<slug>/round-<N>/`：自动提取的代码块与 unified diff 候选补丁（只读预校验，绝不自动覆盖工作区，可在图形工作台一键应用或撤销）。
 
-## 3. 本地验证与原后台标签页多轮追问（`verify` / `followup` / `reconcile`）
+## 3. 本地验证与原后台会话多轮追问（`verify` / `followup` / `reconcile`）
 
 ```sh
-# 本地跑构建/测试，失败时自动生成精简报错简报
+# 1) 本地运行构建/测试，失败自动提炼报错日志并生成精简追问简报
 python3 "$SCRIPT" verify --repo "$PROJECT" --job-id "$JOB_ID" \
   --target chrome/2/chatgpt -- swift test
 
-# 直接在 2 号分组的原后台标签页追加 Round 2 追问并回收修正补丁
+# 2) 在 2 号分组原后台会话追加 Round 2 追问（同样支持 --attach 附带新截图或长日志）
 python3 "$SCRIPT" followup --repo "$PROJECT" --job-id "$JOB_ID" \
-  --target chrome/2/chatgpt --brief "$FOLLOWUP_MD" --collect --wait 120
+  --target chrome/2/chatgpt --brief "$FOLLOWUP_MD" \
+  --attach /path/to/new-failure.png --collect --wait 120
 ```
 
-若出现 `uncertain`（发送后未确认到己方消息），禁止换组/换号重发，先运行 `reconcile` 在后台原标签页只读核对：
+若出现 `uncertain`（发送后未确认到己方消息），禁止换组/换号重发，先运行 `reconcile` 在原后台标签页只读核对：
 
 ```sh
 python3 "$SCRIPT" reconcile --repo "$PROJECT" --job-id "$JOB_ID" --target chrome/2/chatgpt
 ```
-
-## 可选回退：Safari / 前台无障碍通道
-
-如需控制 Safari 或未使用 Chrome 扩展，仍保留 `safari/gemini`、`safari/chatgpt` 以及 `--transport native-ax` 回退通道（需 macOS 辅助功能权限，会切换浏览器前台窗口），详见 `browser_handoff.py doctor`。内置浏览器或手动复制结果可通过 `import-reply` 接入同一候选补丁与验证流程。

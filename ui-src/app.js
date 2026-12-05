@@ -28,6 +28,7 @@ const state = {
   question: "",
   contextFiles: "",
   includeDiff: false,
+  attachments: [],
   viewer: null,
   verifyCmd: "swift test",
   verifyTarget: "",
@@ -37,7 +38,67 @@ const state = {
 
 let pollTimer = null;
 let toastTimer = null;
-const app = new App({ name: "Web Handoff", version: "1.3.1" }, {});
+const app = new App({ name: "Web Handoff", version: "2.0.0" }, {});
+
+function fmtBytes(n) {
+  if (!n || n < 1024) return `${n || 0} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function stageFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let added = 0;
+  for (const file of files) {
+    if (state.attachments.length >= 8) {
+      toast("单轮最多附加 8 个文件");
+      break;
+    }
+    if (!file.size) {
+      toast(`跳过空文件：${file.name}`);
+      continue;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      toast(`「${file.name}」超过 12 MB 上限`);
+      continue;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const b64 = dataUrl.includes(",") ? dataUrl.split(",", 2)[1] : dataUrl;
+      const mime = file.type || "application/octet-stream";
+      const name = file.name || `screenshot-${Date.now()}.png`;
+      const res = await callTool("app_stage_attachment", { name, mime, base64: b64 }, true);
+      if (res && res.ok) {
+        state.attachments.push({
+          path: res.path,
+          name: res.name,
+          mime: res.mime,
+          size: res.size,
+          thumbUrl: mime.startsWith("image/") ? dataUrl : null,
+        });
+        added++;
+      } else {
+        toast((res && res.error) || `附件上传准备失败：${name}`);
+      }
+    } catch (e) {
+      toast(e.message || "读取附件失败");
+    }
+  }
+  if (added > 0) {
+    toast(`已添加 ${added} 个原生附件（后台直传，不弹系统窗口）`);
+    render();
+  }
+}
 
 function esc(v) {
   return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -262,7 +323,7 @@ function renderWorkspace(root) {
           <input type="text" id="inpRepo" value="${esc(dash.selected_repo || "")}" placeholder="本地 Git 项目路径" style="flex:1;" />
           <button class="btn xs" id="btnSwitchRepo">切换项目</button>
         </div>
-        <input type="text" id="inpFiles" value="${esc(state.contextFiles)}" placeholder="零额度本地代码切片（如 Sources/ImageCache.swift:1-80, Tests/verify.swift）" />
+        <input type="text" id="inpFiles" value="${esc(state.contextFiles)}" placeholder="本地文件（<=16KB 或 :1-80 切片注入；>16KB / 图片 / PDF 自动升级为原生上传）" />
         ${selectedKeys
           .map(
             (k) => `
@@ -281,6 +342,19 @@ function renderWorkspace(root) {
     : "";
 
   const repoShort = dash.selected_repo ? dash.selected_repo.split("/").filter(Boolean).pop() : "未选仓库";
+  const attHtml = state.attachments.length
+    ? `<div class="att-bar">${state.attachments
+        .map(
+          (a, idx) => `
+          <span class="att-chip" title="${esc(a.name)}">
+            ${a.thumbUrl ? `<img class="att-thumb" src="${a.thumbUrl}" alt="" />` : `<span>📎</span>`}
+            <span class="att-name">${esc(a.name)}</span>
+            <span class="att-size">${fmtBytes(a.size)}</span>
+            <button class="att-rm" data-att-rm="${idx}" title="移除">×</button>
+          </span>`
+        )
+        .join("")}</div>`
+    : "";
 
   root.innerHTML = `
     <section class="card">
@@ -299,13 +373,20 @@ function renderWorkspace(root) {
 
     <section class="card">
       <div class="card-head">
-        <h3>并发派单（零抢焦点 · 省额模式）</h3>
+        <h3>并发派单（零抢焦点 · 原生附件直传）</h3>
         <span class="pill muted">${esc(repoShort)}</span>
       </div>
-      <textarea id="txtQ" rows="3" placeholder="输入你的需求，例如：审查 ImageCache.swift 并发重入问题并给出可直接 git apply 的修复 diff">${esc(state.question)}</textarea>
+      <div class="drop-wrap" id="dropWrap">
+        <textarea id="txtQ" rows="3" placeholder="输入需求，支持直接 Cmd+V 粘贴截图，或拖入 PNG/PDF/长文件（>16KB 自动原生上传）">${esc(state.question)}</textarea>
+      </div>
+      ${attHtml}
+      <input type="file" id="inpAtt" multiple style="display:none;" />
       ${advHtml}
       <div class="card-head" style="margin:10px 0 0;padding-top:10px;border-top:1px solid var(--border);">
-        <button class="btn xs ghost" id="btnAdv">${state.showAdvanced ? "收起高级选项 ▾" : "高级选项（独立子任务 / 本地代码切片 / 换仓库）▸"}</button>
+        <div class="row">
+          <button class="btn xs" id="btnPickAtt" ${state.busy ? "disabled" : ""}>📎 截图 / 文件${state.attachments.length ? ` (${state.attachments.length})` : ""}</button>
+          <button class="btn xs ghost" id="btnAdv">${state.showAdvanced ? "收起高级 ▾" : "高级（独立子任务 / 切片 / 换仓库）▸"}</button>
+        </div>
         <div class="row">
           ${state.canMessageHost ? `<button class="btn sm" id="btnAskAgy" ${state.busy ? "disabled" : ""}>让 Antigravity 拆题</button>` : ""}
           <button class="btn primary sm" id="btnGo" ${state.busy ? "disabled" : ""}>后台并发派单（${selectedKeys.length} 组）</button>
@@ -357,7 +438,37 @@ function renderWorkspace(root) {
     toast("已全部折叠");
     await refresh();
   };
-  document.getElementById("txtQ").oninput = (e) => { state.question = e.target.value; };
+  const txtQ = document.getElementById("txtQ");
+  txtQ.oninput = (e) => { state.question = e.target.value; };
+  txtQ.addEventListener("paste", (e) => {
+    const items = e.clipboardData && e.clipboardData.files ? Array.from(e.clipboardData.files) : [];
+    if (items.length) {
+      e.preventDefault();
+      stageFiles(items);
+    }
+  });
+  const dropWrap = document.getElementById("dropWrap");
+  dropWrap.addEventListener("dragover", (e) => { e.preventDefault(); dropWrap.classList.add("dragover"); });
+  dropWrap.addEventListener("dragleave", () => dropWrap.classList.remove("dragover"));
+  dropWrap.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropWrap.classList.remove("dragover");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      stageFiles(e.dataTransfer.files);
+    }
+  });
+  const inpAtt = document.getElementById("inpAtt");
+  document.getElementById("btnPickAtt").onclick = () => inpAtt.click();
+  inpAtt.onchange = (e) => {
+    if (e.target.files && e.target.files.length) stageFiles(e.target.files);
+    e.target.value = "";
+  };
+  root.querySelectorAll("[data-att-rm]").forEach((btn) => {
+    btn.onclick = () => {
+      state.attachments.splice(Number(btn.dataset.attRm), 1);
+      render();
+    };
+  });
   document.getElementById("btnAdv").onclick = () => { state.showAdvanced = !state.showAdvanced; render(); };
 
   if (state.showAdvanced) {
@@ -416,12 +527,14 @@ function renderWorkspace(root) {
       targets,
       subtasks: hasCustom ? subtasks : undefined,
       shared_context_files: files.length ? files : undefined,
+      attachments: state.attachments.length ? state.attachments.map((a) => a.path) : undefined,
       include_git_diff: state.includeDiff,
       concise: true,
       collect: false,
       expand_groups: false,
     });
     if (res && res.result && res.result.job_id) {
+      state.attachments = [];
       state.selectedJobId = res.result.job_id;
       state.tab = "results";
       state._userPickedTab = true;
@@ -466,6 +579,7 @@ function renderResults(root) {
             <div class="row">
               ${s.group ? `<span class="g-num">${esc(s.group)}</span>` : ""}
               <strong class="mono">${esc(tName)}</strong>
+              ${s.attachments && s.attachments.length ? `<span class="pill muted" title="${esc(s.attachments.map((a) => a.name).join(", "))}">📎 ${s.attachments.length}</span>` : ""}
               ${isDone ? `<span class="pill ok">已回收 R${s.reply_round || 1} · ${s.candidate_count || 0} 补丁</span>` : statusPill(s.status)}
             </div>
             <div class="row">

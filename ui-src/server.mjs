@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +35,8 @@ const SCRIPT_PATH = path.join(CONFIG.pluginRoot, "skills", "web-handoff", "scrip
 const EXT_DIR = path.join(CONFIG.pluginRoot, "skills", "web-handoff", "chrome-extension");
 const HTML_PATH = process.env.WEB_HANDOFF_APP_HTML || path.join(CONFIG.pluginRoot, "mcp", "app.html");
 const STATE_FILE = path.join(CONFIG.dataDir, "workbench-state.json");
+const UPLOADS_DIR = path.join(CONFIG.dataDir, "uploads");
+const MAX_STAGE_BYTES = 12 * 1024 * 1024;
 
 function findPython() {
   for (const candidate of ["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3"]) {
@@ -117,9 +120,10 @@ async function listRepoJobs(repoPath) {
   const gitInfo = await resolveGitCommonDir(repoPath);
   if (!gitInfo) return { validRepo: false, repoRoot: repoPath || "", jobs: [] };
   const jobs = [];
+  const seenJobIds = new Set();
   const candidatesDirs = [
+    path.join(gitInfo.commonDir, "web-handoff", "jobs"),
     path.join(gitInfo.commonDir, "ios-handoff", "browser-jobs"),
-    path.join(gitInfo.commonDir, "ios-handoff", "jobs"),
   ];
   for (const dir of candidatesDirs) {
     if (!fs.existsSync(dir)) continue;
@@ -128,10 +132,18 @@ async function listRepoJobs(repoPath) {
       if (!fs.existsSync(statePath)) continue;
       try {
         const data = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        const jobId = data.job_id || entry;
+        if (seenJobIds.has(jobId)) continue;
+        seenJobIds.add(jobId);
         const stat = fs.statSync(statePath);
         const targetsSummary = {};
         for (const [tName, slot] of Object.entries(data.targets || {})) {
           const latestReply = slot.latest_reply || null;
+          const rawAtts = Array.isArray(slot.attachments)
+            ? slot.attachments
+            : slot.subtask && Array.isArray(slot.subtask.attachments)
+              ? slot.subtask.attachments
+              : [];
           targetsSummary[tName] = {
             browser: slot.browser,
             group: slot.group || null,
@@ -146,6 +158,7 @@ async function listRepoJobs(repoPath) {
             rounds_count: (slot.rounds || []).length + 1,
             subtask_role: slot.subtask && slot.subtask.role ? slot.subtask.role : null,
             subtask_question: slot.subtask && slot.subtask.question ? slot.subtask.question : null,
+            attachments: rawAtts.map((a) => ({ name: a.name, size: a.size || 0, mime: a.mime || "" })),
             reply_status: latestReply ? latestReply.status : null,
             reply_round: latestReply ? latestReply.round : null,
             reply_path: latestReply ? latestReply.path : null,
@@ -155,7 +168,7 @@ async function listRepoJobs(repoPath) {
         }
         const summaryFile = path.join(dir, entry, "summary.md");
         jobs.push({
-          job_id: data.job_id || entry,
+          job_id: jobId,
           base_sha: (data.base_sha || "").slice(0, 12),
           question: data.question || "",
           created_at: data.created_at || "",
@@ -209,20 +222,56 @@ async function buildDashboard(requestedRepo, focusJobId, initialTab) {
   };
 }
 
-function safeReadFile(filePath, allowedRoot) {
+function allowedStateRoots(gitInfo) {
+  if (!gitInfo) return [];
+  return [
+    path.join(gitInfo.commonDir, "web-handoff"),
+    path.join(gitInfo.commonDir, "ios-handoff"),
+  ];
+}
+
+function safeReadFile(filePath, allowedRoots) {
   if (!filePath || typeof filePath !== "string") return null;
-  const resolved = path.resolve(filePath);
-  if (allowedRoot) {
-    const base = path.resolve(allowedRoot);
-    if (!resolved.startsWith(base + path.sep) && resolved !== base) return null;
+  let resolved;
+  try {
+    resolved = fs.realpathSync(path.resolve(filePath));
+  } catch (_) {
+    return null;
   }
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+  const roots = Array.isArray(allowedRoots) ? allowedRoots : allowedRoots ? [allowedRoots] : [];
+  if (roots.length) {
+    const ok = roots.some((r) => {
+      let base = path.resolve(r);
+      try { base = fs.realpathSync(base); } catch (_) {}
+      return resolved.startsWith(base + path.sep) || resolved === base;
+    });
+    if (!ok) return null;
+  }
+  if (!fs.statSync(resolved).isFile()) return null;
   const raw = fs.readFileSync(resolved, "utf8");
   return raw.length > 250000 ? raw.slice(0, 250000) + "\n\n... [truncated]" : raw;
 }
 
+function pruneOldUploads() {
+  try {
+    if (!fs.existsSync(UPLOADS_DIR)) return;
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    for (const name of fs.readdirSync(UPLOADS_DIR)) {
+      const p = path.join(UPLOADS_DIR, name);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function sanitizeFilename(rawName) {
+  const base = path.basename(String(rawName || "attachment.bin")).replace(/[\x00-\x1f<>:"/\\|?*]+/g, "_").trim();
+  return base && base !== "." && base !== ".." ? base.slice(0, 120) : "attachment.bin";
+}
+
 const server = new Server(
-  { name: "antigravity-web-handoff-ui", version: "1.3.0" },
+  { name: "antigravity-web-handoff-ui", version: "2.0.0" },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -314,9 +363,24 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       _meta: APP_ONLY_META,
     },
     {
+      name: "app_stage_attachment",
+      title: "Stage Attachment for Native Background Upload",
+      description: "App-only: save a screenshot, PDF, or large file (<=12MB) into local workbench uploads storage so it can be natively uploaded to Chrome tabs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          mime: { type: "string" },
+          base64: { type: "string" },
+        },
+        required: ["name", "base64"],
+      },
+      _meta: APP_ONLY_META,
+    },
+    {
       name: "app_apply_patch",
       title: "Apply Verified Candidate Patch",
-      description: "App-only: apply a candidate unified diff stored inside .git/ios-handoff after verifying git apply --check.",
+      description: "App-only: apply a candidate unified diff stored inside .git/web-handoff after verifying git apply --check.",
       inputSchema: {
         type: "object",
         properties: {
@@ -369,6 +433,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           question: { type: "string" },
           subtasks: { type: "object" },
           shared_context_files: { type: "array", items: { type: "string" } },
+          attachments: { type: "array", items: { type: "string" } },
           include_git_diff: { type: "boolean" },
           concise: { type: "boolean" },
           targets: { type: "array", items: { type: "string" } },
@@ -422,6 +487,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           job_id: { type: "string" },
           target: { type: "string" },
           question: { type: "string" },
+          attachments: { type: "array", items: { type: "string" } },
           collect: { type: "boolean" },
           wait: { type: "number" },
         },
@@ -511,6 +577,38 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     };
   }
 
+  if (name === "app_stage_attachment") {
+    const safeName = sanitizeFilename(args.name);
+    const b64 = String(args.base64 || "").replace(/^data:[^;]+;base64,/, "").trim();
+    if (!b64) {
+      return { content: [{ type: "text", text: "Empty attachment payload." }], structuredContent: { ok: false, error: "Empty attachment payload." } };
+    }
+    const buf = Buffer.from(b64, "base64");
+    if (!buf.length) {
+      return { content: [{ type: "text", text: "Decoded attachment is empty." }], structuredContent: { ok: false, error: "Decoded attachment is empty." } };
+    }
+    if (buf.length > MAX_STAGE_BYTES) {
+      return {
+        content: [{ type: "text", text: "Attachment exceeds 12 MB limit." }],
+        structuredContent: { ok: false, error: "单个附件不能超过 12 MB" },
+      };
+    }
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true, mode: 0o700 });
+    pruneOldUploads();
+    const outPath = path.join(UPLOADS_DIR, `${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeName}`);
+    fs.writeFileSync(outPath, buf, { mode: 0o600 });
+    return {
+      content: [{ type: "text", text: `Staged ${safeName} (${buf.length} bytes)` }],
+      structuredContent: {
+        ok: true,
+        path: outPath,
+        name: safeName,
+        mime: String(args.mime || "application/octet-stream"),
+        size: buf.length,
+      },
+    };
+  }
+
   if (name === "app_apply_patch") {
     const gitInfo = await resolveGitCommonDir(args.repo_path);
     if (!gitInfo) {
@@ -519,11 +617,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         structuredContent: { ok: false, error: "Invalid Git repository." },
       };
     }
-    const allowedRoot = path.join(gitInfo.commonDir, "ios-handoff");
-    const patchText = safeReadFile(args.patch_path, allowedRoot);
+    const patchText = safeReadFile(args.patch_path, allowedStateRoots(gitInfo));
     if (!patchText) {
       return {
-        content: [{ type: "text", text: "Candidate patch file not found inside .git/ios-handoff." }],
+        content: [{ type: "text", text: "Candidate patch file not found inside .git/web-handoff." }],
         structuredContent: { ok: false, error: "Candidate patch file not found." },
       };
     }
@@ -593,6 +690,9 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const sharedFiles = Array.isArray(args.shared_context_files)
         ? args.shared_context_files.map((x) => String(x).trim()).filter(Boolean)
         : [];
+      const sharedAttachments = Array.isArray(args.attachments)
+        ? args.attachments.map((x) => String(x).trim()).filter(Boolean)
+        : [];
       if (hasSubtasks || sharedFiles.length > 0 || args.include_git_diff) {
         const mapped = {};
         const targetsList = Array.isArray(args.targets) ? args.targets : Object.keys(args.subtasks || {});
@@ -610,6 +710,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
               question: args.question || "",
               concise: args.concise !== false,
               shared_context_files: sharedFiles.length ? sharedFiles : undefined,
+              shared_attachments: sharedAttachments.length ? sharedAttachments : undefined,
               subtasks: mapped,
             },
             null,
@@ -623,13 +724,17 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         if (Array.isArray(args.targets)) {
           for (const t of args.targets) cliArgs.push("--target", String(t));
         }
+        for (const att of sharedAttachments) {
+          cliArgs.push("--attach", att);
+        }
       }
       if (args.expand_groups) cliArgs.push("--expand-groups");
       if (args.collect) {
         cliArgs.push("--collect", "--wait", String(args.wait || 120));
       }
       cliArgs.push("--compact");
-      const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000);
+      const extraMs = sharedAttachments.length ? 60000 : 0;
+      const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000 + extraMs);
       return {
         content: [{ type: "text", text: res.json ? `Job ${res.json.job_id}` : res.stderr }],
         structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },
@@ -653,12 +758,12 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
   if (name === "app_read_reply") {
     const gitInfo = await resolveGitCommonDir(args.repo_path);
-    const allowedRoot = gitInfo ? path.join(gitInfo.commonDir, "ios-handoff") : null;
-    const replyText = allowedRoot ? safeReadFile(args.reply_path, allowedRoot) : null;
+    const roots = allowedStateRoots(gitInfo);
+    const replyText = roots.length ? safeReadFile(args.reply_path, roots) : null;
     const candidateContents = {};
-    if (allowedRoot && Array.isArray(args.candidate_paths)) {
+    if (roots.length && Array.isArray(args.candidate_paths)) {
       for (const p of args.candidate_paths.slice(0, 12)) {
-        const txt = safeReadFile(p, allowedRoot);
+        const txt = safeReadFile(p, roots);
         if (txt !== null) candidateContents[p] = txt;
       }
     }
@@ -676,8 +781,13 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       "--target", String(args.target),
       "--question", String(args.question),
     ];
+    if (Array.isArray(args.attachments)) {
+      for (const att of args.attachments.map((x) => String(x).trim()).filter(Boolean)) {
+        cliArgs.push("--attach", att);
+      }
+    }
     if (args.collect) cliArgs.push("--collect", "--wait", String(args.wait || 120));
-    const res = await runCli(cliArgs, (Number(args.wait || 120) + 60) * 1000);
+    const res = await runCli(cliArgs, (Number(args.wait || 120) + 90) * 1000);
     return {
       content: [{ type: "text", text: res.json ? `Follow-up Round ${res.json.round}: ${res.json.status}` : res.stderr }],
       structuredContent: { ok: res.exitCode === 0, result: res.json, error: res.stderr },

@@ -3,111 +3,93 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Web Handoff for Antigravity</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
+<title>Web Handoff v2 for Antigravity</title>
 <style>
 :root {
-  --paper: #FFFFFF;
-  --ink: #0F172A;
+  --bg: #ffffff;
+  --surface: #f8fafc;
+  --ink: #0f172a;
   --ink2: #334155;
-  --mute: #475569;
-  --hair: #CBD5E1;
-  --accent: #1D4ED8;
-  --accent-text: #1E3A8A;
-  --accent-2: #0F766E;
-  --accent-2-text: #115E59;
-  --font-sans: "IBM Plex Sans", "Noto Sans SC", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --mute: #64748b;
+  --border: #e2e8f0;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-*, *::before, *::after { box-sizing: border-box; }
-html { background: var(--paper); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 1.7; -webkit-font-smoothing: antialiased; }
-body { margin: 0; padding: 36px clamp(20px, 9vw, 108px) 84px; background: var(--paper); color: var(--ink); }
-a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
-code { font-family: var(--font-mono); font-size: 13.5px; color: var(--ink); border-bottom: 1px solid var(--hair); padding: 0 2px; }
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 16px; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+body { margin: 0; padding: 28px clamp(20px, 8vw, 96px) 72px; max-width: 1080px; margin-inline: auto; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font-family: var(--mono); font-size: 13.5px; background: var(--surface); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; }
 
-/* Language visibility */
 html[data-lang="zh"] .lang-en, html[data-lang="zh"] .lang-ja { display: none !important; }
 html[data-lang="en"] .lang-zh, html[data-lang="en"] .lang-ja { display: none !important; }
 html[data-lang="ja"] .lang-zh, html[data-lang="ja"] .lang-en { display: none !important; }
 
-/* Top language bar */
 .topbar {
   display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
-  padding-bottom: 16px; margin-bottom: 36px; border-bottom: 1px solid var(--hair);
+  padding-bottom: 16px; margin-bottom: 36px; border-bottom: 1px solid var(--border);
 }
-.topbar-meta { font-family: var(--font-mono); font-size: 12.5px; color: var(--mute); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+.badge { font-family: var(--mono); font-size: 12px; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px; }
 .lang-switch { display: inline-flex; gap: 6px; }
 .lang-btn {
-  appearance: none; background: transparent; border: 1px solid var(--hair); color: var(--ink2);
-  font-family: var(--font-sans); font-size: 13px; font-weight: 600; padding: 6px 14px; cursor: pointer;
+  appearance: none; background: transparent; border: 1px solid var(--border); color: var(--ink2);
+  font: 600 13px/1 var(--font); padding: 7px 13px; border-radius: 8px; cursor: pointer;
 }
-.lang-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #FFFFFF; }
-.lang-btn:hover:not([aria-pressed="true"]) { border-color: var(--ink); color: var(--ink); }
+.lang-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
 
-.measure { max-width: 68ch; }
-.hero h1 { font-size: clamp(32px, 4.2vw, 48px); font-weight: 700; line-height: 1.2; letter-spacing: -0.025em; margin: 0 0 18px; text-wrap: balance; max-width: 26ch; }
-.deck { font-size: 17.5px; line-height: 1.65; color: var(--ink2); margin: 0 0 32px; max-width: 66ch; }
-
-.metric-strip {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px;
-  border-top: 2px solid var(--ink); border-bottom: 1px solid var(--hair); padding: 22px 0; margin-bottom: 36px;
+.hero h1 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 16px; }
+.deck { font-size: 17px; color: var(--ink2); max-width: 66ch; margin: 0 0 24px; }
+.cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 32px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 10px;
+  font-weight: 600; font-size: 14.5px; border: 1px solid var(--border); color: var(--ink); background: var(--bg);
 }
-.metric-num { font-size: clamp(28px, 3.2vw, 40px); font-weight: 700; line-height: 1.1; color: var(--accent-text); white-space: nowrap; }
-.metric-num.teal { color: var(--accent-2-text); }
-.metric-label { font-size: 14px; font-weight: 600; color: var(--ink); margin-top: 6px; }
-.metric-note { font-size: 13.5px; line-height: 1.5; color: var(--mute); margin-top: 4px; }
+.btn.primary { background: linear-gradient(135deg, #2563eb, #4f46e5); color: #fff; border-color: transparent; }
+.btn:hover { text-decoration: none; filter: brightness(0.97); }
 
-.sec { margin-top: 60px; }
-h2 { font-size: clamp(22px, 2.4vw, 30px); font-weight: 700; line-height: 1.25; margin: 0 0 18px; padding-top: 16px; border-top: 1px solid var(--hair); }
-h3 { font-size: 18px; font-weight: 600; margin: 22px 0 8px; color: var(--ink); }
-p { margin: 0 0 14px; color: var(--ink2); }
-p strong { color: var(--ink); }
-
-figure { margin: 24px 0 32px; padding: 0; }
-.fig-title { font-size: 16px; font-weight: 600; color: var(--ink); margin: 0 0 10px; }
-figcaption { font-size: 13px; color: var(--mute); margin-top: 8px; }
-
-.table-wrap { width: 100%; overflow-x: auto; margin: 20px 0 24px; }
-table { width: 100%; border-collapse: collapse; font-size: 14.5px; line-height: 1.55; }
-thead th { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; text-align: left; color: var(--ink); padding: 10px 12px 10px 0; border-top: 2px solid var(--ink); border-bottom: 1px solid var(--ink); }
-tbody td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--hair); color: var(--ink2); vertical-align: top; }
-tbody td:first-child { font-weight: 600; color: var(--ink); min-width: 130px; }
-
-.split-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-top: 20px; }
-.col-rule { border-top: 2px solid var(--accent); padding-top: 12px; }
-.col-rule.teal { border-top-color: var(--accent-2); }
-
-ul.clean-list, ol.step-list { margin: 10px 0 18px; padding: 0; list-style: none; }
-ul.clean-list li { position: relative; padding-left: 16px; margin-bottom: 10px; color: var(--ink2); }
-ul.clean-list li::before { content: ""; position: absolute; left: 0; top: 11px; width: 6px; height: 2px; background: var(--accent); }
-ol.step-list { counter-reset: sop; }
-ol.step-list li { position: relative; padding: 12px 0 14px 40px; border-top: 1px solid var(--hair); color: var(--ink2); }
-ol.step-list li::before { counter-increment: sop; content: "0" counter(sop); position: absolute; left: 0; top: 12px; font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--accent-text); }
-
-.dark-band { margin: 64px calc(-1 * clamp(20px, 9vw, 108px)) 0; padding: 56px clamp(20px, 9vw, 108px); background: #0F172A; color: #F8FAFC; }
-.dark-band h2, .dark-band h3, .dark-band strong { color: #F8FAFC; }
-.dark-band h2 { border-top-color: #334155; }
-.dark-band p, .dark-band li { color: #CBD5E1; }
-.dark-band a { color: #93C5FD; }
-.dark-band code { color: #F8FAFC; border-bottom-color: #475569; }
-.prompt-block { margin: 12px 0 20px; padding: 14px 0 14px 16px; border-left: 2px solid #60A5FA; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: #E2E8F0; white-space: pre-wrap; word-break: break-word; }
-
-ol.sources-list { margin: 14px 0 0; padding-left: 22px; columns: 2; column-gap: 32px; font-size: 13.5px; color: var(--mute); }
-ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
-
-@media (max-width: 820px) {
-  .metric-strip, .split-2 { grid-template-columns: 1fr; }
-  ol.sources-list { columns: 1; }
+.groups-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 36px;
 }
+.gp {
+  font-family: var(--mono); font-size: 12.5px; font-weight: 600;
+  padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; }
+
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 40px; }
+@media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px;
+}
+.card h3 { margin: 0 0 8px; font-size: 16.5px; }
+.card p { margin: 0; font-size: 14.5px; color: var(--ink2); }
+
+.steps { border-top: 1px solid var(--border); padding-top: 28px; }
+.steps h2 { font-size: 22px; margin: 0 0 16px; }
+.step-list { list-style: none; padding: 0; margin: 0; counter-reset: st; }
+.step-list li {
+  position: relative; padding: 12px 0 12px 38px; border-bottom: 1px solid var(--border); color: var(--ink2);
+}
+.step-list li::before {
+  counter-increment: st; content: "0" counter(st); position: absolute; left: 0; top: 12px;
+  font-family: var(--mono); font-weight: 700; color: var(--accent);
+}
+footer { margin-top: 44px; font-size: 13.5px; color: var(--mute); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 </style>
 </head>
 <body>
 
-<nav class="topbar" aria-label="Language switcher">
-  <div class="topbar-meta">Web Handoff · 1.1.0-beta.2</div>
-  <div class="lang-switch" role="group" aria-label="Select Language">
+<nav class="topbar">
+  <div class="brand">
+    <span>Web Handoff</span>
+    <span class="badge">v2.0.0</span>
+  </div>
+  <div class="lang-switch" role="group" aria-label="Language">
     <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="true">中文</button>
     <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">English</button>
     <button type="button" class="lang-btn" data-set-lang="ja" aria-pressed="false">日本語</button>
@@ -115,301 +97,109 @@ ol.sources-list li { break-inside: avoid; margin-bottom: 6px; }
 </nav>
 
 <header class="hero">
-  <h1>Web Handoff for Antigravity</h1>
+  <h1>
+    <span class="lang-zh">Antigravity 多网页后台并发协同工作台</span>
+    <span class="lang-en">Background Multi-Web Workbench for Antigravity</span>
+    <span class="lang-ja">Antigravity 向けバックグラウンド並列 Web ワークベンチ</span>
+  </h1>
   <p class="deck">
-    <span class="lang-zh">从 Antigravity 把问题发到你指定的 Gemini、ChatGPT 或 Grok 网页。每个目标单独核对账号并记录发送状态，答案在原聊天查看。</span>
-    <span class="lang-en">Send questions from Antigravity to selected Gemini, ChatGPT, or Grok browser sessions. Verify the account and track each submission. Read the answers in the original chats.</span>
-    <span class="lang-ja">Antigravity から、指定した Gemini、ChatGPT、Grok の Web セッションに質問を送信します。送信先ごとにアカウントと送信状況を確認でき、回答は元のチャットで閲覧できます。</span>
+    <span class="lang-zh">内置 Antigravity 图形化工作台与 Chrome MV3 1–8 编号彩色标签页组扩展。零抢焦点并发派单给已登录的 Gemini、ChatGPT 与 Grok，原生后台上传截图 / PDF / 超 16 KB 长文件，无损回收 Markdown 与可一键应用的验证补丁。</span>
+    <span class="lang-en">Pairs an Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 extension for Tab Groups 1–8. Dispatch tasks in parallel to signed-in Gemini, ChatGPT, and Grok with native screenshot/PDF/&gt;16KB file upload, compact summaries, and 1-click verified diff apply.</span>
+    <span class="lang-ja">Antigravity のグラフィカル MCP App と Chrome MV3 拡張（1–8 番色分けタブグループ）を統合。フォーカスを奪わずに Gemini・ChatGPT・Grok へ並列送信し、スクショや 16KB 超の大容量ファイルをネイティブ添付して検証済み差分パッチを回収します。</span>
   </p>
-  <p class="measure">
-    <span class="lang-zh"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.2/Web-Handoff-macOS.zip">下载 Web Handoff（macOS）</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">网页派单手册</a></span>
-    <span class="lang-en"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.2/Web-Handoff-macOS.zip">Download Web Handoff for macOS</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">Browser handoff guide</a></span>
-    <span class="lang-ja"><a href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v1.1.0-beta.2/Web-Handoff-macOS.zip">Web Handoff をダウンロード（macOS）</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">ブラウザ連携手順</a></span>
-  </p>
-  <p class="measure">
-    <span class="lang-zh">解压 ZIP 后双击 <code>Install.command</code>。在 Antigravity 打开 Git 项目，输入 <code>/web-handoff</code> 检查权限。设好默认目标后，用 <code>/web-handoff 你的问题</code> 提问。</span>
-    <span class="lang-en">Unzip the download and open <code>Install.command</code>. In an Antigravity Git project, run <code>/web-handoff</code> to check permissions. Set your default destinations, then send with <code>/web-handoff your question</code>.</span>
-    <span class="lang-ja">ZIP を展開して <code>Install.command</code> を開きます。Antigravity の Git プロジェクトで <code>/web-handoff</code> を実行して権限を確認します。既定の送信先を設定すると、<code>/web-handoff 質問文</code> で送信できます。</span>
-  </p>
+  <div class="cta-row">
+    <a class="btn primary" href="https://github.com/guogxy/antigravity-web-handoff/releases/download/v2.0.0/Web-Handoff-macOS.zip">
+      <span class="lang-zh">下载 v2.0.0（macOS）</span>
+      <span class="lang-en">Download v2.0.0 (macOS)</span>
+      <span class="lang-ja">v2.0.0 をダウンロード（macOS）</span>
+    </a>
+    <a class="btn" href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">
+      <span class="lang-zh">查看使用手册</span>
+      <span class="lang-en">Workflow Guide</span>
+      <span class="lang-ja">操作ガイド</span>
+    </a>
+    <a class="btn" href="https://github.com/guogxy/antigravity-web-handoff">GitHub</a>
+  </div>
+  <div class="groups-bar" aria-label="Tab Groups 1 to 8">
+    <span class="gp"><span class="dot" style="background:#3b82f6"></span>1 · blue</span>
+    <span class="gp"><span class="dot" style="background:#06b6d4"></span>2 · cyan</span>
+    <span class="gp"><span class="dot" style="background:#10b981"></span>3 · green</span>
+    <span class="gp"><span class="dot" style="background:#f59e0b"></span>4 · yellow</span>
+    <span class="gp"><span class="dot" style="background:#f97316"></span>5 · orange</span>
+    <span class="gp"><span class="dot" style="background:#ec4899"></span>6 · pink</span>
+    <span class="gp"><span class="dot" style="background:#8b5cf6"></span>7 · purple</span>
+    <span class="gp"><span class="dot" style="background:#ef4444"></span>8 · red</span>
+  </div>
 </header>
 
-<main>
-  <section class="sec">
-  <h2><span class="lang-zh">iOS 多模型协作参考</span><span class="lang-en">iOS multi-model workflow reference</span><span class="lang-ja">iOS マルチモデル連携の参考資料</span></h2>
-  <p class="deck">
-    <span class="lang-zh">截至 2026 年 12 月 3 日，OpenAI 的 <strong>dots</strong> 与 SpaceXSI 的 <strong>Grok Bot / Grok Build 2.0</strong>（原 Cursor）都已是成熟上线的 24/7 云端代理；同时 OpenAI 本月起将 ChatGPT 与 Codex 并入共享 Token 额度池。面向 iOS 26+（Swift / SwiftUI / Metal / RAW 等本地重编译项目），用“本地主力 + 双浏览器 Gemini Pro + 异步事件总线”才能真正协同提速。</span>
-    <span class="lang-en">As of December 3, 2026, OpenAI <strong>dots</strong> and SpaceXSI <strong>Grok Bot / Grok Build 2.0</strong> (formerly Cursor) are live 24/7 cloud agents, while OpenAI now shares a single token pool across ChatGPT and Codex. For iOS 26+ (Swift / SwiftUI / Metal / RAW) projects, pairing a local primary engine with dual-browser Gemini Pro and an async event bus unlocks real speed without quota collisions.</span>
-    <span class="lang-ja">2026年12月3日現在、OpenAI <strong>dots</strong>とSpaceXSI <strong>Grok Bot / Grok Build 2.0</strong>（旧Cursor）は稼働中の24時間クラウドエージェントとなり、OpenAIはChatGPTとCodexのトークン枠を統合しました。iOS 26+開発では「ローカル主力＋2ブラウザ分離Gemini Pro＋非同期イベントバス」で役割分担するのが最適解です。</span>
-  </p>
-
-  <p class="measure">
-    <span class="lang-zh">以下价格、额度和版本为 2026 年 12 月 3 日原稿快照。实际可用功能和限制取决于地区、计划与账号。</span>
-    <span class="lang-en">The prices, limits, and versions below reflect the December 3, 2026 draft. Availability and limits vary by region, plan, and account.</span>
-    <span class="lang-ja">以下の価格、上限、バージョンは2026年12月3日の原稿時点のものです。利用できる機能や上限は地域、プラン、アカウントによって異なります。</span>
-  </p>
-  <div class="metric-strip">
-    <div>
-      <div class="metric-num">$39.98/mo</div>
-      <div class="metric-label">
-        <span class="lang-zh">双号 Gemini Pro 算力账</span>
-        <span class="lang-en">2× Gemini AI Pro Economics</span>
-        <span class="lang-ja">Gemini Pro 2アカウントの費用対効果</span>
-      </div>
-      <div class="metric-note">
-        <span class="lang-zh">每个账号单独计量，用量每 5 小时刷新，另有每周上限。派单前检查接单账号的可用额度。</span>
-        <span class="lang-en">Each account has its own five-hour usage window and weekly cap. Check the receiving account before dispatch.</span>
-        <span class="lang-ja">利用枠はアカウントごとに管理され、5時間ごとの更新と週単位の上限があります。依頼前に受信アカウントの利用状況を確認します。</span>
-      </div>
-    </div>
-    <div>
-      <div class="metric-num teal">
-        <span class="lang-zh">共享额度池</span>
-        <span class="lang-en">Shared Pool</span>
-        <span class="lang-ja">共有トークン枠</span>
-      </div>
-      <div class="metric-label">
-        <span class="lang-zh">2026 年 12 月 OpenAI 核心变局</span>
-        <span class="lang-en">Dec 2026 OpenAI Quota Shift</span>
-        <span class="lang-ja">2026年12月のOpenAI枠仕様変更</span>
-      </div>
-      <div class="metric-note">
-        <span class="lang-zh">ChatGPT（非 Instant）与 Codex 现共享同一 Token 池；dots 聊天免费，但其拉起的 Codex/Work 任务扣减共享额度。</span>
-        <span class="lang-en">ChatGPT (non-Instant) and Codex now draw from one shared token pool. Chatting with your dot is free, but Codex/Work runs it spawns consume that pool.</span>
-        <span class="lang-ja">ChatGPT（非Instant）とCodexが同一枠を共有。dotとの会話自体は無料だが、dotが起動するCodex/Workタスクは共有枠を消費。</span>
-      </div>
-    </div>
-    <div>
-      <div class="metric-num">0 Conflicts</div>
-      <div class="metric-label">
-        <span class="lang-zh">本地与网页协同的工程底线</span>
-        <span class="lang-en">Local-to-Web Engineering Floor</span>
-        <span class="lang-ja">ローカル×Web連携の競合ゼロ原則</span>
-      </div>
-      <div class="metric-note">
-        <span class="lang-zh">RepoPrompt CE / Repomix 切片送入网页，产出 <code>Plan.md</code> 交回本地 Worktree，配合 <code>XcodeWrite</code> 护航 <code>.pbxproj</code>。</span>
-        <span class="lang-en">Slice context with RepoPrompt CE / Repomix, hand back <code>Plan.md</code> to isolated Git worktrees, and use <code>XcodeWrite</code> for <code>.pbxproj</code> safety.</span>
-        <span class="lang-ja">RepoPrompt CE / Repomixで最小コンテキストを抽出し、<code>Plan.md</code>をローカルWorktreeへ戻し、<code>XcodeWrite</code>で<code>.pbxproj</code>を保護。</span>
-      </div>
-    </div>
-  </div>
-  </section>
-  <section class="sec">
-    <h2>
-      <span class="lang-zh">五层协同分工与 2026 年 12 月配额矩阵</span>
-      <span class="lang-en">5-Layer Role Matrix &amp; December 2026 Quota Rules</span>
-      <span class="lang-ja">5層連携アーキテクチャと2026年12月クォータ制約</span>
-    </h2>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th><span class="lang-zh">层级</span><span class="lang-en">Layer</span><span class="lang-ja">レイヤー</span></th>
-            <th><span class="lang-zh">工具与账号</span><span class="lang-en">Tool &amp; Account</span><span class="lang-ja">ツール・アカウント</span></th>
-            <th><span class="lang-zh">iOS 开发核心职责</span><span class="lang-en">Core iOS Dev Role</span><span class="lang-ja">iOS開発での役割</span></th>
-            <th><span class="lang-zh">2026 年 12 月关键约束</span><span class="lang-en">Dec 2026 Key Constraint</span><span class="lang-ja">2026年12月の重要制約</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><span class="lang-zh">L1 本地主力</span><span class="lang-en">L1 Local Primary</span><span class="lang-ja">L1 ローカル主力</span></td>
-            <td><strong>Antigravity 2.0</strong> (App v2.31.2 / <code>agy</code>) or <strong>Codex</strong> (CLI v0.173.0)</td>
-            <td><span class="lang-zh">读写本地 Swift/Metal 代码，调用 <code>MobileBuildMCP</code> 与 <code>xcrun mcpbridge</code> 编译与预览。</span><span class="lang-en">Edit Swift/Metal locally; run builds, tests, and previews via <code>MobileBuildMCP</code> &amp; <code>xcrun mcpbridge</code>.</span><span class="lang-ja">ローカルのSwift/Metalを編集し、<code>MobileBuildMCP</code>と<code>xcrun mcpbridge</code>でビルド・テスト実行。</span></td>
-            <td><span class="lang-zh">Antigravity <a href="https://fastero.com/blog/google-antigravity" target="_blank" rel="noopener noreferrer">严禁第三方套壳登录</a>；Codex 与 ChatGPT <a href="https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits" target="_blank" rel="noopener noreferrer">共享 Token 池</a>。</span><span class="lang-en">Antigravity <a href="https://fastero.com/blog/google-antigravity" target="_blank" rel="noopener noreferrer">bans 3rd-party wrappers</a>; Codex shares <a href="https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits" target="_blank" rel="noopener noreferrer">ChatGPT token pool</a>.</span><span class="lang-ja">Antigravityは<a href="https://fastero.com/blog/google-antigravity" target="_blank" rel="noopener noreferrer">外部ラッパー禁止</a>；CodexはChatGPTと<a href="https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits" target="_blank" rel="noopener noreferrer">枠を共有</a>。</span></td>
-          </tr>
-          <tr>
-            <td><span class="lang-zh">L2 浏览器 1</span><span class="lang-en">L2 Browser 1</span><span class="lang-ja">L2 ブラウザ1</span></td>
-            <td><strong>Gemini Pro A</strong> (Safari, personal <code>@gmail.com</code>)</td>
-            <td><span class="lang-zh"><strong>Tasks in Gemini</strong>（Gmail 监控接单，按任务简报查证，结果写入 Google Docs）、Deep Research、Nano Banana 2.1 素材。</span><span class="lang-en"><strong>Tasks in Gemini</strong> (Gmail monitors, brief-based research, Google Docs delivery), Deep Research, Nano Banana 2.1 assets.</span><span class="lang-ja"><strong>Tasks in Gemini</strong>（Gmail監視で依頼を受け、調査結果をGoogle Docsに保存）、Deep Research、Nano Banana 2.1素材生成。</span></td>
-            <td><span class="lang-zh">$19.99/月（¥2,900），15 并发 Task / 50 定时任务；绕过 <a href="https://support.google.com/gemini/thread/477506651/github-import-code-broken-in-gemini-%E2%80%94-sees-file-list-but-says-every-file-is-empty-unreadable?hl=en" target="_blank" rel="noopener noreferrer">GitHub Import <code>.zip</code> 缺陷</a>。</span><span class="lang-en">$19.99/mo, 15 concurrent Tasks / 50 schedules; avoid broken <a href="https://support.google.com/gemini/thread/477506651/github-import-code-broken-in-gemini-%E2%80%94-sees-file-list-but-says-every-file-is-empty-unreadable?hl=en" target="_blank" rel="noopener noreferrer">GitHub Import <code>.zip</code> bug</a>.</span><span class="lang-ja">¥2,900/月、同時15タスク/定期50件；<a href="https://support.google.com/gemini/thread/477506651/github-import-code-broken-in-gemini-%E2%80%94-sees-file-list-but-says-every-file-is-empty-unreadable?hl=en" target="_blank" rel="noopener noreferrer">GitHub Importの.zip不具合</a>回避が必須。</span></td>
-          </tr>
-          <tr>
-            <td><span class="lang-zh">L3 浏览器 2</span><span class="lang-en">L3 Browser 2</span><span class="lang-ja">L3 ブラウザ2</span></td>
-            <td><strong>Gemini Pro B</strong> (Chrome/Brave, 2nd <code>@gmail.com</code>)</td>
-            <td><span class="lang-zh"><strong>Gemini 4 Neon (High Thinking)</strong> 日常交互排障、Canvas 规格/原型草拟。</span><span class="lang-en"><strong>Gemini 4 Neon (High Thinking)</strong> interactive debugging and Canvas spec/prototype drafting.</span><span class="lang-ja"><strong>Gemini 4 Neon (High Thinking)</strong> 対話デバッグとCanvas仕様・プロトタイプ作成。</span></td>
-            <td><span class="lang-zh">独立的 5 小时用量窗口及每周上限；新 Bug 必开新对话防重读历史耗光窗口。</span><span class="lang-en">Separate five-hour window and weekly cap; open a fresh chat per bug to avoid full-history re-read drain.</span><span class="lang-ja">個別の5時間枠と週単位の上限；履歴再読による消費を防ぐため課題ごとに新規チャット作成。</span></td>
-          </tr>
-          <tr>
-            <td><span class="lang-zh">L4 强推理 + 云队友</span><span class="lang-en">L4 Deep Reasoning + dots</span><span class="lang-ja">L4 深層推論 + dots</span></td>
-            <td><strong>ChatGPT Pro</strong> (GPT-6 Pro / 6.2 Astra) + <strong><a href="https://openai.com/index/introducing-dots/" target="_blank" rel="noopener noreferrer">OpenAI dots</a></strong></td>
-            <td><span class="lang-zh">攻克 Swift 6 并发死锁、Metal/CoreImage 管线优化、App Store 申诉；dots 24/7 盯反馈并提 Codex PR。</span><span class="lang-en">Solve Swift 6 concurrency deadlocks, Metal/CoreImage pipelines, App Store appeals; dots triages TestFlight feedback into Codex PRs.</span><span class="lang-ja">Swift 6並行デッドロック、Metal/CoreImage最適化、審査対応；dotsがフィードバックを監視しCodex PRを作成。</span></td>
-            <td><span class="lang-zh">Pro $100/$200/$500；Pro 200 Ultrafast 仅限 Codex 内 GPT-6.2 Sol；需限流 dots 自动派发。</span><span class="lang-en">Pro $100/$200/$500; Pro 200 Ultrafast is GPT-6.2 Sol in Codex only; gate dots' auto-Codex rules.</span><span class="lang-ja">Pro $100/$200/$500；Pro 200のUltrafastはCodex内6.2 Sol限定；dotsの自動起動ルール設定必須。</span></td>
-          </tr>
-          <tr>
-            <td><span class="lang-zh">L5 公开回归调查</span><span class="lang-en">L5 Regression Research</span><span class="lang-ja">L5 回帰不具合調査</span></td>
-            <td><strong><a href="https://x.ai/bot" target="_blank" rel="noopener noreferrer">Grok Bot 1.0</a></strong> + <strong><a href="https://x.ai/build" target="_blank" rel="noopener noreferrer">Grok Build 2.0</a></strong> (ex-Cursor)</td>
-            <td><span class="lang-zh">检索 <strong>X 实时流</strong>排查 Xcode/iOS Beta 报错；Bugbot 审查；在本地 Mac 或已配置的 macOS 机器上验证 iOS 构建。</span><span class="lang-en">Search live <strong>X posts</strong> for Xcode/iOS beta regressions; Bugbot PR reviews; verify iOS builds on a local or configured macOS machine.</span><span class="lang-ja"><strong>Xリアルタイム検索</strong>でXcode/iOS Beta不具合を調査；Bugbotレビュー；ローカルまたは構成済みのmacOS環境でビルド検証。</span></td>
-            <td><span class="lang-zh">X Subscription Premium $30/月起含 Bot 与云代理；12 月 7 日起 GitHub/Slack 唤醒词改为 <code>@Build</code>。</span><span class="lang-en">X Subscription Premium from $30/mo; GitHub/Slack mention switches to <code>@Build</code> from Dec 7, 2026.</span><span class="lang-ja">X Subscription Premium 月$30〜；12月7日からGitHub/Slackのメンションが<code>@Build</code>へ移行。</span></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="sec">
-    <h2>
-      <span class="lang-zh">不用浏览器“点鼠标”：三条现代无头协同路线</span>
-      <span class="lang-en">No Browser Puppeteering: Three Modern Headless Integration Routes</span>
-      <span class="lang-ja">ブラウザ操作不要：3つのモダンなヘッドレス連携ルート</span>
-    </h2>
-    <p class="measure">
-      <span class="lang-zh">让 Antigravity 操控浏览器往网页输入框里贴字既慢又易触发风控。2026 年底真正稳妥的无浏览器协同，是把三家原生的<strong>事件触发 + 标准 MCP</strong>串成异步总线：</span>
-      <span class="lang-en">Having Antigravity puppeteer web chat boxes is slow, brittle, and risks account flags. The clean 2026 pattern connects each platform's native <strong>event triggers and MCP servers</strong> into an async bus:</span>
-      <span class="lang-ja">AntigravityにブラウザUIを操作させるのは遅く不安定です。2026年末の最適解は、各社ネイティブの<strong>イベントトリガーと標準MCP</strong>を非同期バスで繋ぐ構成です。</span>
+<section class="grid">
+  <article class="card">
+    <h3><span class="lang-zh">纯后台 1–8 标签页组（零抢焦点）</span><span class="lang-en">Zero-Focus Chrome Tab Groups (1–8)</span><span class="lang-ja">フォーカス維持の 1–8 タブグループ</span></h3>
+    <p>
+      <span class="lang-zh">通过 Chrome Native Messaging 直接在后台打开/复用空白页并自动折叠为数字彩标，绝不弹出窗口、绝不占用剪贴板。</span>
+      <span class="lang-en">Creates or reuses collapsed background tabs via Chrome Native Messaging — never steals window focus or overwrites your clipboard.</span>
+      <span class="lang-ja">Chrome Native Messaging 経由でバックグラウンドタブを自動管理・折りたたみ。ウィンドウ切替やクリップボード汚染ゼロ。</span>
     </p>
-
-    <figure>
-      <div class="fig-title">
-        <span class="lang-zh">GitHub / Slack / Gmail 事件总线把本地 Antigravity 与三家云端 Agent 彻底解耦</span>
-        <span class="lang-en">An Event Bus (GitHub / Slack / Gmail) Decouples Local Antigravity from Cloud Agents</span>
-        <span class="lang-ja">GitHub / Slack / GmailのイベントバスがローカルAntigravityと3社のクラウドAgentを疎結合に繋ぐ</span>
-      </div>
-      <svg viewBox="0 0 700 290" width="100%" role="img" aria-label="Headless Multi-AI Event Bus Diagram">
-        <defs>
-          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
-          </marker>
-        </defs>
-        <!-- Left: Local -->
-        <rect x="16" y="54" width="176" height="176" fill="none" stroke="#0F172A" stroke-width="2"/>
-        <text x="30" y="84" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600" fill="#1E3A8A">LOCAL MAC</text>
-        <text x="30" y="112" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="15" font-weight="700" fill="#0F172A">Antigravity / Codex</text>
-        <text x="30" y="138" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" fill="#334155">• MobileBuildMCP</text>
-        <text x="30" y="160" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" fill="#334155">• xcrun mcpbridge</text>
-        <text x="30" y="182" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" fill="#334155">• codex exec</text>
-        <text x="30" y="204" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="13" fill="#334155">• Slack / Gmail MCP</text>
-
-        <!-- Center: Bus -->
-        <line x1="192" y1="142" x2="246" y2="142" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arr)"/>
-        <rect x="250" y="40" width="170" height="204" fill="#0F172A"/>
-        <text x="266" y="72" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600" fill="#93C5FD">ASYNC BUS</text>
-        <text x="266" y="104" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">1. GitHub PR / Issue</text>
-        <text x="266" y="124" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#CBD5E1">gh pr create / @Build</text>
-        <text x="266" y="156" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">2. Private Slack</text>
-        <text x="266" y="176" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#CBD5E1">#ios-ops (dots + Grok)</text>
-        <text x="266" y="208" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="600" fill="#FFFFFF">3. Gmail / Drive</text>
-        <text x="266" y="228" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#CBD5E1">[TASK-RESEARCH] tag</text>
-
-        <!-- Right: 3 Cloud Agents -->
-        <line x1="420" y1="78" x2="474" y2="78" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arr)"/>
-        <rect x="478" y="34" width="206" height="68" fill="none" stroke="#1D4ED8" stroke-width="1.8"/>
-        <text x="492" y="60" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#0F172A">OpenAI dots / Work</text>
-        <text x="492" y="82" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#334155">Slack · Codex delegation</text>
-
-        <line x1="420" y1="142" x2="474" y2="142" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arr)"/>
-        <rect x="478" y="110" width="206" height="68" fill="none" stroke="#0F766E" stroke-width="1.8"/>
-        <text x="492" y="136" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Grok Bot / Build 2.0</text>
-        <text x="492" y="158" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#334155">Email / Webhook · Google Docs</text>
-
-        <line x1="420" y1="206" x2="474" y2="206" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arr)"/>
-        <rect x="478" y="186" width="206" height="68" fill="none" stroke="#1D4ED8" stroke-width="1.8"/>
-        <text x="492" y="212" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#0F172A">Gemini Tasks</text>
-        <text x="492" y="234" font-family="IBM Plex Sans, Noto Sans SC, sans-serif" font-size="12.5" fill="#334155">Gmail Monitor · Google Docs</text>
-      </svg>
-      <figcaption>
-        <span class="lang-zh">需要在 ChatGPT 或 Gemini Canvas 交互时，用 RepoPrompt CE 准备获准分享的最小代码切片，再手动贴入网页。</span>
-        <span class="lang-en">For interactive work in ChatGPT or Gemini Canvas, use RepoPrompt CE to prepare a small approved code excerpt and paste it into the web chat.</span>
-        <span class="lang-ja">ChatGPTやGemini Canvasで対話する場合は、RepoPrompt CEで共有許可済みのコードを必要最小限に絞り、Webチャットに貼り付けます。</span>
-      </figcaption>
-    </figure>
-
-    <div class="split-2">
-      <div class="col-rule">
-        <h3><span class="lang-zh">同步调用：使用 Codex CLI</span><span class="lang-en">Synchronous Review with Codex CLI</span><span class="lang-ja">Codex CLIで同期レビュー</span></h3>
-        <p><span class="lang-zh">从 iOS 项目的 worktree 通过 <code>codex exec --sandbox read-only --ephemeral -</code> 将诊断简报交给 Codex。OpenAI 已移除 <code>codex mcp-server</code>。<a href="https://learn.chatgpt.com/docs/cli/reference">Codex CLI 文档</a></span><span class="lang-en">From the iOS project worktree, pass a diagnostic brief to <code>codex exec --sandbox read-only --ephemeral -</code>. OpenAI has removed <code>codex mcp-server</code>. <a href="https://learn.chatgpt.com/docs/cli/reference">Codex CLI reference</a></span><span class="lang-ja">iOSプロジェクトのworktreeから <code>codex exec --sandbox read-only --ephemeral -</code> に診断用の資料を渡します。OpenAIは <code>codex mcp-server</code> を削除しました。<a href="https://learn.chatgpt.com/docs/cli/reference">Codex CLIリファレンス</a></span></p>
-      </div>
-      <div class="col-rule teal">
-        <h3><span class="lang-zh">异步交接：Gmail、Slack 和 GitHub</span><span class="lang-en">Async Handoffs with Gmail, Slack, and GitHub</span><span class="lang-ja">Gmail・Slack・GitHubで非同期連携</span></h3>
-        <p><span class="lang-zh">在 Gemini Tasks 中创建 Gmail 监控，可用 <code>[TASK-RESEARCH]</code> 匹配邮件主题。通过已连接的 Slack 会话联系 dots，通过已安装的 Grok Build 集成处理指定的 GitHub 或 Slack 任务。配置步骤见 <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">触发规则</a>。</span><span class="lang-en">Create a Gmail monitor in Gemini Tasks and use a subject marker such as <code>[TASK-RESEARCH]</code>. Reach dots through a connected Slack conversation and send selected GitHub or Slack tasks to the installed Grok Build integration. See the <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">setup and handoff rules</a>.</span><span class="lang-ja">Gemini TasksでGmailモニターを作成し、件名の <code>[TASK-RESEARCH]</code> などに一致させます。dotsは接続済みのSlack会話から、Grok Buildは導入済みのGitHubまたはSlack連携から利用します。設定は<a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/TRIGGER_RULES.md">連携ルール</a>を参照してください。</span></p>
-      </div>
-    </div>
-  </section>
-
-  <section class="dark-band">
-    <h2>
-      <span class="lang-zh">可直接落地的仓库配置与交接模板</span>
-      <span class="lang-en">Ready-to-Use Repo Config &amp; Handoff Templates</span>
-      <span class="lang-ja">そのまま使える設定ファイル＆引き継ぎテンプレート</span>
-    </h2>
-    <p class="measure">
-      <span class="lang-zh">本仓库同步提供 <code>examples/mcp_config.json</code>、<code>AGENTS.md</code> 与 <code>TRIGGER_RULES.md</code>。下方为跨端交接的核心规则摘要：</span>
-      <span class="lang-en">This repository ships ready-to-drop <code>examples/mcp_config.json</code>, <code>AGENTS.md</code>, and <code>TRIGGER_RULES.md</code>. Core handoff prompts below:</span>
-      <span class="lang-ja">本リポジトリには<code>examples/mcp_config.json</code>、<code>AGENTS.md</code>、<code>TRIGGER_RULES.md</code>を同梱しています。主要プロンプトの要点は以下の通りです。</span>
+  </article>
+  <article class="card">
+    <h3><span class="lang-zh">原生截图、PDF 与超 16 KB 长文件直传</span><span class="lang-en">Native Screenshots, PDFs &amp; &gt;16 KB Files</span><span class="lang-ja">スクショ・PDF・16KB超ファイル直伝</span></h3>
+    <p>
+      <span class="lang-zh">500 KB 自动分片突破 Chrome 1 MiB 限制，支持工作台 Cmd+V 贴图、拖拽与 CLI <code>--attach</code>；长源码自动升级附件，零截断。</span>
+      <span class="lang-en">Auto-chunked 500 KB frames bypass Chrome's 1 MiB host limit. Paste screenshots, drag files, or use <code>--attach</code>; files &gt;16 KB auto-promote with zero truncation.</span>
+      <span class="lang-ja">500KB 自動分割で 1MiB 制限を突破。Cmd+V 貼り付けや <code>--attach</code> に対応し、16KB 超のソースも切り捨てずに添付。</span>
     </p>
-    <div class="prompt-block">[Gemini Account A · Task VM Brief]
-Goal: Research Apple iOS 26+ APIs &amp; edge cases for [Module], inspect uploaded Repomix bundle, output Plan.md with exact Swift/Metal file list, Swift 6 Sendable/@MainActor risks, and MobileBuildMCP test commands.
+  </article>
+  <article class="card">
+    <h3><span class="lang-zh">极简双屏图形化工作台</span><span class="lang-en">Clean 2-View Graphical Workbench</span><span class="lang-ja">シンプルな 2 画面ワークベンチ</span></h3>
+    <p>
+      <span class="lang-zh">内置 Antigravity 侧边栏面板：「工作台」点选分组并发派单，「结果与补丁」每 3 秒自动回收、高亮 diff 并一键应用或撤销。</span>
+      <span class="lang-en">Integrated into Antigravity's side pane: dispatch from the group grid, then inspect live-polled Markdown replies and apply/revert verified patches in one click.</span>
+      <span class="lang-ja">Antigravity サイドパネルに常駐。グループ選択から並列送信、3秒自動ポーリング、差分ハイライト、ワンクリック適用/取消まで完結。</span>
+    </p>
+  </article>
+  <article class="card">
+    <h3><span class="lang-zh">真并发 &amp; 极致省额闭环</span><span class="lang-en">Parallel &amp; Quota-Saving Closed Loop</span><span class="lang-ja">真の並列実行とクォータ節約</span></h3>
+    <p>
+      <span class="lang-zh">本地行号切片（0 Antigravity 额度）+ <code>--compact</code> 压缩为单次调用 + 本地 <code>summary.md</code> 摘要 + 失败自动原会话追问。</span>
+      <span class="lang-en">Local line-range slicing (0 Antigravity tokens), single-shot <code>--compact</code> summaries, and targeted Round 2+ in-thread follow-ups on test failure.</span>
+      <span class="lang-ja">ローカル行範囲スライス、単発 <code>--compact</code> 要約、テスト失敗時の同スレッド自動追問でトークン消費を大幅削減。</span>
+    </p>
+  </article>
+</section>
 
-[GPT-6 Pro · Deep Reasoning Escalation]
-Context: RepoPrompt CE CodeMap + minimal Swift/Metal slice + Instruments/crash log. Local Antigravity failed twice. Return: (1) root-cause chain (file/line/queue), (2) minimal patch, (3) Plan.md execution steps.
+<section class="steps">
+  <h2>
+    <span class="lang-zh">2 步上手</span>
+    <span class="lang-en">2-Step Setup</span>
+    <span class="lang-ja">2 ステップ導入</span>
+  </h2>
+  <ol class="step-list">
+    <li>
+      <span class="lang-zh">解压 <code>Web-Handoff-macOS.zip</code> 并双击 <code>Install.command</code>（或运行 <code>agy plugin install https://github.com/guogxy/antigravity-web-handoff</code>）。</span>
+      <span class="lang-en">Unzip <code>Web-Handoff-macOS.zip</code> and double-click <code>Install.command</code> (or run <code>agy plugin install https://github.com/guogxy/antigravity-web-handoff</code>).</span>
+      <span class="lang-ja"><code>Web-Handoff-macOS.zip</code> を展開して <code>Install.command</code> を実行します。</span>
+    </li>
+    <li>
+      <span class="lang-zh">在 Antigravity 打开侧边栏 <code>+ → Web Handoff</code>，点「打开扩展目录与 Chrome」，在 <code>chrome://extensions</code> 开启开发者模式并拖入 <code>chrome-extension</code> 即可开始使用。</span>
+      <span class="lang-en">Open <code>+ → Web Handoff</code> in Antigravity, click <strong>Open Extension Folder &amp; Chrome</strong>, enable Developer Mode, and drag <code>chrome-extension</code> into the page.</span>
+      <span class="lang-ja">Antigravity の <code>+ → Web Handoff</code> から拡張フォルダと <code>chrome://extensions</code> を開き、開発者モードを有効にしてフォルダをドロップします。</span>
+    </li>
+  </ol>
+</section>
 
-[Antigravity / Codex · Local Execution]
-Read AGENTS.md and Plan.md. Execute inside an isolated Git worktree; use XcodeWrite for new files; run MobileBuildMCP build + tests and RenderPreview before summarizing diff for merge.</div>
-  </section>
-
-  <section class="sec">
-    <h2>
-      <span class="lang-zh">日常开发 SOP 与 5 条 2026 年 12 月红线</span>
-      <span class="lang-en">Daily iOS Dev SOP &amp; 5 December 2026 Watch-Outs</span>
-      <span class="lang-ja">日々のiOS開発SOPと2026年12月の5つの注意点</span>
-    </h2>
-    <ol class="step-list">
-      <li><span class="lang-zh"><strong>早晨收菜与定方案</strong>：看 Gemini 账号 A 的隔夜 Task（App Store Connect 邮件 + <code>gh</code> Issue 汇总）并审批 OpenAI dots 提交的低风险 PR；敲定当天 <code>Plan.md</code>。</span><span class="lang-en"><strong>Morning Triage &amp; Plan</strong>: Review Gemini Account A's overnight Tasks (App Store Connect emails + <code>gh</code> triage) and approve low-risk PRs from OpenAI dots; lock <code>Plan.md</code>.</span><span class="lang-ja"><strong>朝のトリアージと計画確定</strong>：Gemini Aの夜間タスク（審査メール・<code>gh</code>集計）とdotsの低リスクPRを確認し、当日の<code>Plan.md</code>を確定。</span></li>
-      <li><span class="lang-zh"><strong>白天本地编译闭环</strong>：Antigravity / Codex 在独立 Worktree 中按 <code>Plan.md</code> 编码，用 <code>MobileBuildMCP</code> 编译单测、<code>RenderPreview</code> 检视 SwiftUI；常规提问走浏览器 2（Gemini 账号 B Neon）。</span><span class="lang-en"><strong>Local Build Loop</strong>: Execute <code>Plan.md</code> in an isolated worktree via Antigravity or Codex with <code>MobileBuildMCP</code> and <code>RenderPreview</code>; route quick Q&amp;A to Browser 2 (Gemini B Neon).</span><span class="lang-ja"><strong>ローカル実装ループ</strong>：隔離Worktree上でAntigravity/Codexが実装し、<code>MobileBuildMCP</code>と<code>RenderPreview</code>で検証。通常の相談はブラウザ2（Gemini B Neon）へ。</span></li>
-      <li><span class="lang-zh"><strong>硬骨头与 Beta 报错升级</strong>：连修两轮无解先运行 <code>codex exec</code> 或切片送 GPT-6 Pro；新版 Xcode/iOS 诡异回归直接问 Grok 查 X 实时帖。</span><span class="lang-en"><strong>Targeted Escalation</strong>: After 2 failed local attempts, run <code>codex exec</code> or slice to GPT-6 Pro; for Xcode/iOS beta regressions, ask Grok to scan live X posts first.</span><span class="lang-ja"><strong>難問・Beta不具合のエスカレーション</strong>：ローカル2回失敗で<code>codex exec</code>またはGPT-6 Proへ。Xcode/iOS Beta特有の不具合はGrokでXの最新投稿を検索。</span></li>
-      <li><span class="lang-zh"><strong>提测、素材与 24/7 值守</strong>：账号 A 用 Nano Banana 2.1 / Task <code>.svg</code> 出商店图与图标；合并前走 Codex <code>Auto-review</code> 或 Grok Bugbot；发版后交由 dots 与 Grok Bot 盯崩溃与舆情。</span><span class="lang-en"><strong>Ship &amp; 24/7 Watch</strong>: Generate store mockups/SVGs on Gemini A; gate merges with Codex <code>Auto-review</code> or Grok Bugbot; leave post-release crash &amp; X monitoring to dots and Grok Bot.</span><span class="lang-ja"><strong>リリースと24時間監視</strong>：Gemini Aでストア素材/SVG生成、Codex <code>Auto-review</code>やBugbotで最終確認し、リリース後はdotsとGrok Botで常時監視。</span></li>
-    </ol>
-    <ul class="clean-list">
-      <li><span class="lang-zh"><strong>严禁第三方套壳登录 Antigravity</strong>（Google 明文封号红线）；<strong>从终端启动 Antigravity</strong> 或写死绝对路径（Dock 启动不继承 <code>.zshrc</code>）。</span><span class="lang-en"><strong>Never use 3rd-party wrappers with Antigravity login</strong> (ban risk); <strong>launch Antigravity from terminal</strong> or hardcode paths (macOS Dock omits <code>.zshrc</code>).</span><span class="lang-ja"><strong>Antigravityへの外部ラッパー接続厳禁</strong>（BAN対象）；Dock起動は<code>.zshrc</code>を引き継がないため端末起動か絶対パス指定を徹底。</span></li>
-      <li><span class="lang-zh"><strong>守住 OpenAI 共享池</strong>：给 OpenAI dots 设好 Custom Rules，防止它无节制拉起云端 Codex 耗光 GPT-6 Pro 额度。</span><span class="lang-en"><strong>Protect the OpenAI shared pool</strong>: Set strict Custom Rules on OpenAI dots so it doesn't drain your GPT-6 Pro / Codex allowance on heavy tasks.</span><span class="lang-ja"><strong>OpenAI共有枠の保護</strong>：dotsのCustom Rulesで重いCodexタスクの自動起動を制限し、GPT-6 Pro枠の枯渇を防ぐ。</span></li>
-      <li><span class="lang-zh"><strong>绕过 Gemini GitHub Import <code>.zip</code> 缺陷</strong>，并杜绝向公共在线工具上传私有商业 iOS 源码（坚持本地 RepoPrompt CE / Repomix）。</span><span class="lang-en"><strong>Bypass Gemini's GitHub Import <code>.zip</code> bug</strong> with local Repomix/RepoPrompt CE bundles—never upload private iOS source to hosted third-party digest sites.</span><span class="lang-ja"><strong>GeminiのGitHub Import <code>.zip</code>不具合を回避</strong>するためローカルのRepomix/RepoPrompt CEで結合し、非公開ソースを外部Webサービスに上げない。</span></li>
-    </ul>
-  </section>
-
-  <section class="sec">
-    <h2>Sources</h2>
-    <ol class="sources-list">
-      <li><a href="https://github.com/guogxy/antigravity-ios-workflow">Antigravity iOS Workflow</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/LICENSE">MIT License</a></li>
-      <li><a href="https://support.google.com/gemini/answer/16275805">Gemini Apps usage limits</a></li>
-      <li><a href="https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/choose-runtime">Grok Build runtime environments</a></li>
-      <li><a href="https://fastero.com/blog/google-antigravity" target="_blank" rel="noopener noreferrer">Google Antigravity 2.0 Guide — Fastero</a></li>
-      <li><a href="https://github.com/getsentry/MobileBuildMCP" target="_blank" rel="noopener noreferrer">getsentry/MobileBuildMCP — GitHub</a></li>
-      <li><a href="https://learn.chatgpt.com/docs/cli/reference" target="_blank" rel="noopener noreferrer">Codex CLI Reference — OpenAI</a></li>
-      <li><a href="https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits" target="_blank" rel="noopener noreferrer">ChatGPT &amp; Codex Shared Usage Limits — OpenAI</a></li>
-      <li><a href="https://openai.com/index/introducing-dots/" target="_blank" rel="noopener noreferrer">Introducing dots — OpenAI</a></li>
-      <li><a href="https://www.developersdigest.tech/blog/chatgpt-mcp-event-triggered-automations" target="_blank" rel="noopener noreferrer">ChatGPT MCP Events — Developers Digest</a></li>
-      <li><a href="https://x.ai/bot" target="_blank" rel="noopener noreferrer">Grok Bot — SpaceXSI</a></li>
-      <li><a href="https://x.ai/build" target="_blank" rel="noopener noreferrer">Grok Build 2.0 — SpaceXSI</a></li>
-      <li><a href="https://www.sbbit.jp/article/cont1/188958" target="_blank" rel="noopener noreferrer">Cursor to Grok Build (@Build) — Business+IT</a></li>
-      <li><a href="https://support.google.com/gemini/answer/17094507?hl=en&amp;co=GENIE.Platform%3DAndroid" target="_blank" rel="noopener noreferrer">Tasks in Gemini — Google Help</a></li>
-      <li><a href="https://www.issoh.co.jp/tech/details/20295/" target="_blank" rel="noopener noreferrer">Google Workspace MCP GA — Issoh</a></li>
-      <li><a href="https://support.google.com/gemini/thread/477506651/github-import-code-broken-in-gemini-%E2%80%94-sees-file-list-but-says-every-file-is-empty-unreadable?hl=en" target="_blank" rel="noopener noreferrer">Gemini GitHub Import .zip Bug — Google Help</a></li>
-      <li><a href="https://github.com/repoprompt/repoprompt-ce" target="_blank" rel="noopener noreferrer">RepoPrompt CE — GitHub</a></li>
-      <li><a href="https://repomix.com/" target="_blank" rel="noopener noreferrer">Repomix — Codebase Packer</a></li>
-    </ol>
-  </section>
-</main>
+<footer>
+  <span>MIT License · guogxy/antigravity-web-handoff</span>
+  <span><a href="https://github.com/guogxy/antigravity-web-handoff/releases">Releases</a> · <a href="https://github.com/guogxy/antigravity-web-handoff/blob/main/skills/web-handoff/WEB.md">Docs</a></span>
+</footer>
 
 <script>
-(function () {
-  var root = document.documentElement;
-  var buttons = document.querySelectorAll('[data-set-lang]');
-  var langMap = { zh: 'zh-CN', en: 'en', ja: 'ja' };
-  function applyLang(lang) {
-    if (!langMap[lang]) lang = 'zh';
-    root.setAttribute('data-lang', lang);
-    root.setAttribute('lang', langMap[lang]);
-    buttons.forEach(function (btn) {
-      btn.setAttribute('aria-pressed', btn.getAttribute('data-set-lang') === lang ? 'true' : 'false');
-    });
-    try { localStorage.setItem('antigravity_web_handoff_lang', lang); } catch (e) {}
-  }
-  buttons.forEach(function (btn) {
-    btn.addEventListener('click', function () { applyLang(btn.getAttribute('data-set-lang')); });
+document.querySelectorAll("[data-set-lang]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const lang = btn.dataset.setLang;
+    document.documentElement.dataset.lang = lang;
+    document.querySelectorAll("[data-set-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
   });
-  var saved = null;
-  try { saved = localStorage.getItem('antigravity_web_handoff_lang'); } catch (e) {}
-  applyLang(saved || 'zh');
-})();
+});
 </script>
 </body>
 </html>

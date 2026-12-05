@@ -81,7 +81,7 @@ def _send_on_socket(sock_path, payload, timeout=90.0):
     wire_payload["_timeout"] = timeout
     raw = (json.dumps(wire_payload, ensure_ascii=False) + "\n").encode("utf-8")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(timeout + 5.0)
+        client.settimeout(timeout + 10.0)
         client.connect(str(sock_path))
         client.sendall(raw)
         chunks = []

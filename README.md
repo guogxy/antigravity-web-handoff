@@ -1,35 +1,40 @@
-# Web Handoff for Antigravity
+# Web Handoff for Antigravity (`v2.0.0`)
 
-专为 **Antigravity** 打造的多网页 AI 协同插件（内置 **Antigravity 图形化 MCP App 工作台** + **Chrome MV3 1–8 编号彩色标签页组后台扩展**）。在不抢焦点、不弹窗口、不污染剪贴板的前提下，将大型开发任务**真并发**拆分给已登录的 Gemini、ChatGPT、Grok 网页会话，零额度本地切片注入源码、无损回收 Markdown 与候选补丁，并在本地完成编译/测试与原会话多轮追问闭环。
+专为 **Antigravity** 打造的极简多网页 AI 协同插件：**Antigravity 图形化工作台（MCP App）** + **Chrome MV3 1–8 编号彩色标签页组后台扩展**。
+
+全程**零抢焦点、不弹系统窗口、不污染剪贴板**，将大型开发任务**真并发**拆分给已登录的 Gemini、ChatGPT、Grok 网页会话；支持**原生截图 / PDF / 超 16 KB 大文件后台静默上传**与**零额度本地代码切片**，自动无损回收 Markdown 与通过 `git apply --check` 预检的候选补丁，并在工作台内完成一键应用/撤销、本地测试与原会话多轮追问闭环。
 
 ## 核心特性
 
-- **Antigravity 图形化工作台（MCP App）**：内置侧边栏 `+ → Web Handoff` 与左侧全屏导航入口，支持自适应深浅主题，提供 **1–8 分组矩阵**、**可视化拆题派单**、**高亮 Diff 候选补丁查看与本地验证**、**架构流程图**四个视图。
-- **纯后台零打扰（1–8 彩色标签页组）**：通过 Chrome MV3 扩展 + Native Messaging 本地桥接，用 `active: false` 在 `1`（蓝）到 `8`（红）八个可折叠标签页组内静默完成建页/复用、账号校验、输入发送与 DOM 转 Markdown 回收。
-- **高性能并发 & 大幅节省 Antigravity 额度**：
-  - **并发派单与并发回收**：`ThreadPoolExecutor` 同时驱动多路后台分组，4–8 路同时提交并采用自适应退避并发轮询；自动复用同组空闲空白页减少内存占用。
-  - **零额度本地代码切片**：`context_files` 支持行号切片（如 `Sources/ImageCache.swift:1-60`）、`shared_context_files`、`include_git_diff` 和 `max_context_chars` 预算上限，由本地脚本直接读取打包，Antigravity 无需把源码读进自身上下文。
-  - **去废话契约 + 本地汇总摘要（`summary.md` / `--compact`）**：子任务默认附带精简输出约束；回收后本地自动生成超精简 `summary.md`（各组 TL;DR + `git apply --check` 通过状态 + 补丁路径），一次把多轮轮询压缩为单次工具调用。
-- **安全工程闭环**：防半截截断回收、候选补丁隔离存入 `.git/ios-handoff/`（绝不盲目覆盖源码）、`verify` 本地测试失败自动提炼报错并支持 `followup` 带着 `Round: 2+` 回到原标签页追问、`uncertain` 阻断防重发。
+- **极简双屏图形化工作台（MCP App）**：内置 Antigravity 侧边栏 `+ → Web Handoff` 与左侧全屏入口，原生适配深浅主题：
+  - **工作台**：1–8 彩色分组卡片（点选参与派单、切换模型、一键预建/折叠/切入）+ 需求输入框（支持 **`Cmd+V` 直接粘贴截图**、**拖拽文件**或点击 **`📎 截图 / 文件`** 按钮）。
+  - **结果与补丁**：派单后每 3 秒后台自动轮询刷新，支持 `summary.md` 省额汇总预览、Diff 语法高亮、**一键应用 / 撤销候选补丁**、原会话多轮追问及本地验证闭环。
+- **原生后台附件上传（彻底解决截图与 >16 KB 长文件截断）**：
+  - `chrome_native_host.py` 自动突破 Chrome 1 MiB Native Messaging 单帧上限（500 KB 自动分片、扩展侧无损重组），单文件支持最高 `12 MB`（单轮最多 8 个）。
+  - 扩展通过 `DataTransfer` 注入 `<input type="file">` / 合成 `drop` / 合成 `paste` 实现**纯后台零弹窗上传**，并等待预览芯片出现且上传进度条消失后再提交。
+  - `context_files` 智能分流：带行号（如 `Sources/ImageCache.swift:1-80`）或 `<= 16 KB` 的小文件零额度本地内联；**图片 / PDF 或超过 `16 KB` 的长源码自动升级为原生附件直传**，零截断！
+- **高性能真并发 & 极致节省 Antigravity 额度**：
+  - `ThreadPoolExecutor` 并发派单与并发回收，自动复用空闲空白标签页。
+  - 本地脚本直接打包代码切片与附件（Antigravity 0 Token 读源码）+ 子任务默认精简输出契约 + 本地自动生成超短 `summary.md` 与 `--compact` 输出，大幅压缩对话轮数与上下文消耗。
+- **极简纯粹的 v2 架构**：完全移除旧版 v1（Gmail / Google Drive / Webhook / Safari 前台 Accessibility Swift）遗留代码，全部作业状态清晰隔离存储在项目 `.git/web-handoff/jobs/`。
 
-## 快速安装与启用
+## 2 步快速启用
 
-1. **安装 Antigravity 插件**（自动安装图形工作台并注册本机 Chrome Native Messaging 宿主）：
-   - 下载并解压后双击 **`Install.command`**，或运行：
+1. **安装 Antigravity 插件**（自动注册图形工作台与本机 Chrome Native Messaging 宿主）：
+   - 从 [Releases](https://github.com/guogxy/antigravity-web-handoff/releases/latest) 下载解压 `Web-Handoff-macOS.zip` 并双击 **`Install.command`**；或运行：
      ```sh
      agy plugin install https://github.com/guogxy/antigravity-web-handoff
      python3 ~/.gemini/config/plugins/antigravity-web-handoff/skills/web-handoff/scripts/browser_handoff.py chrome-setup
      ```
-2. **在 Chrome 一次性加载后台扩展**（仅需做一次，用于解锁 1–8 编号标签页组与零抢焦点后台运行）：
-   - 打开 `chrome://extensions` → 开启右上角 **开发者模式** → 点击 **加载已解压的扩展程序** → 选择：
-     `~/.gemini/config/plugins/antigravity-web-handoff/skills/web-handoff/chrome-extension`
-3. **打开图形化工作台或使用 `/web-handoff`**：
-   - 在 Antigravity 点击侧边栏 **`+` → `Web Handoff`** 或左侧导航栏 **`Web Handoff`** 即可打开图形界面；
-   - 或在任意 Git 项目对话中直接输入：
-     > `/web-handoff 把 ImageCache.swift 的并发审查拆给后台 1 号 Gemini 和 2 号 ChatGPT，回收 diff 并在本地跑测试验证。`
+2. **一次拖入 Chrome 后台扩展**：
+   - 在 Antigravity 打开侧边栏 **`+` → `Web Handoff`**，点击顶部 **「打开扩展目录与 Chrome」**；
+   - 在 Chrome 扩展页开启右上角 **开发者模式**，将 Finder 中已选中的 `chrome-extension` 文件夹直接拖进页面即可永久生效。
 
-详细 CLI 参数与高级配置见 [后台 1–8 分组操作手册](skills/web-handoff/WEB.md) · [可选云端 Gmail/Webhook 流程](skills/web-handoff/SETUP.md)。
+之后既可在图形工作台直接点选分组 + 粘贴截图并发派单，也可在任意 Git 项目对话中直接输入：
+> `/web-handoff 把这张报错截图和 ImageCache.swift 发给后台 1 号 Gemini 和 2 号 ChatGPT，回收 diff 并在本地验证。`
+
+详细 CLI 参数与高级配置见 [后台 1–8 分组与附件上传操作手册](skills/web-handoff/WEB.md)。
 
 ## English
 
-Web Handoff ships a graphical Antigravity MCP App workbench alongside a zero-focus-stealing Chrome MV3 background extension managing numbered Tab Groups `1`–`8`. It dispatches subtasks concurrently across signed-in Gemini, ChatGPT, and Grok tabs, slices local repo files by line range (`path:start-end`) without spending Antigravity tokens, collects stable DOM-to-Markdown replies into isolated candidate patches with `git apply --check`, generates a compact local `summary.md` digest (`--compact`), and closes the loop with local `verify` runs and in-thread `Round: 2+` follow-ups. [Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)
+**Web Handoff v2.0.0** pairs a clean 2-view Antigravity MCP App workbench with a zero-focus-stealing Chrome MV3 background extension managing color-coded Tab Groups `1`–`8`. It dispatches subtasks concurrently across signed-in Gemini, ChatGPT, and Grok sessions, supports **native background file uploads** (screenshots via `Cmd+V`/drag-drop, PDFs, and automatic promotion of `>16 KB` source files over chunked Native Messaging without OS dialogs), slices smaller files by line range (`path:start-end`) at zero Antigravity tokens, collects stable DOM-to-Markdown replies into verified candidate diffs (`git apply --check`) with 1-click apply/revert, and closes the loop with local `verify` runs and in-thread `Round: 2+` follow-ups. [Full Workflow Guide](skills/web-handoff/WEB.md) · [MIT License](LICENSE)

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,14 @@ class McpAppServerTests(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.data_dir = Path(td.name) / "data"
-        self.env = dict(os.environ, XDG_CONFIG_HOME=str(Path(td.name) / "xdg"))
+        self.root = Path(td.name)
+        self.data_dir = self.root / "data"
+        self.env = dict(
+            os.environ,
+            XDG_CONFIG_HOME=str(self.root / "xdg"),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+        )
         self.proc = subprocess.Popen(
             ["bash", str(RUN_SERVER), "--plugin-root", str(REPO_ROOT), "--data-dir", str(self.data_dir)],
             stdin=subprocess.PIPE,
@@ -53,20 +60,23 @@ class McpAppServerTests(unittest.TestCase):
         self.assertNotIn("error", resp, resp)
         return resp["result"]
 
-    def test_mcp_app_handshake_resources_entrypoints_and_empty_launch(self):
+    def _init_session(self):
         init = self.rpc(
             1,
             "initialize",
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "test-client", "version": "1.0.0"},
+                "clientInfo": {"name": "test-client", "version": "2.0.0"},
             },
         )
         self.assertIn("tools", init["capabilities"])
         self.assertIn("resources", init["capabilities"])
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.proc.stdin.flush()
+
+    def test_mcp_app_handshake_resources_entrypoints_and_empty_launch(self):
+        self._init_session()
 
         res_list = self.rpc(2, "resources/list")
         uris = {r["uri"]: r for r in res_list["resources"]}
@@ -87,7 +97,17 @@ class McpAppServerTests(unittest.TestCase):
         ep_types = {ep["type"]: ep["title"] for ep in meta["com.google.antigravity/ui"]["entrypoints"]}
         self.assertEqual(ep_types, {"aux_pane": "Web Handoff", "global": "Web Handoff"})
 
-        for app_tool in ("app_get_dashboard", "app_groups_action", "app_dispatch", "app_collect", "app_followup", "app_verify"):
+        for app_tool in (
+            "app_get_dashboard",
+            "app_stage_attachment",
+            "app_open_chrome_installer",
+            "app_apply_patch",
+            "app_groups_action",
+            "app_dispatch",
+            "app_collect",
+            "app_followup",
+            "app_verify",
+        ):
             self.assertEqual(tools[app_tool]["_meta"]["ui"]["visibility"], ["app"])
 
         # Entrypoint launches call the tool with empty {}
@@ -98,6 +118,61 @@ class McpAppServerTests(unittest.TestCase):
         self.assertIn("defaults", sc)
         self.assertIn("jobs", sc)
         self.assertTrue(sc["extension_dir"].endswith("chrome-extension"))
+
+    def test_stage_attachment_and_apply_revert_patch(self):
+        self._init_session()
+
+        # 1. Stage a screenshot attachment via app_stage_attachment
+        raw_png = b"\x89PNG\r\n\x1a\nfake-screenshot-bytes"
+        staged = self.rpc(
+            10,
+            "tools/call",
+            {
+                "name": "app_stage_attachment",
+                "arguments": {
+                    "name": "../nested/bug shot.png",
+                    "mime": "image/png",
+                    "base64": base64.b64encode(raw_png).decode("ascii"),
+                },
+            },
+        )["structuredContent"]
+        self.assertTrue(staged["ok"], staged)
+        self.assertEqual(staged["name"], "bug shot.png")
+        staged_path = Path(staged["path"])
+        self.assertTrue(staged_path.is_file())
+        self.assertEqual(staged_path.read_bytes(), raw_png)
+        self.assertTrue(str(staged_path).startswith(str(self.data_dir / "uploads")))
+
+        # 2. Apply & revert a verified candidate patch inside .git/web-handoff
+        repo = self.root / "sample-repo"
+        repo.mkdir()
+        subprocess.check_call(["git", "-C", str(repo), "init", "--quiet"], env=self.env)
+        subprocess.check_call(["git", "-C", str(repo), "config", "user.name", "Test"], env=self.env)
+        subprocess.check_call(["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], env=self.env)
+        target_file = repo / "app.py"
+        target_file.write_text("VAL = 1\n", encoding="utf-8")
+        subprocess.check_call(["git", "-C", str(repo), "add", "app.py"], env=self.env)
+        subprocess.check_call(["git", "-C", str(repo), "commit", "--quiet", "-m", "init"], env=self.env)
+
+        patch_file = repo / ".git" / "web-handoff" / "jobs" / ("web-" + "a" * 24) / "candidates" / "candidate-01.patch"
+        patch_file.parent.mkdir(parents=True, exist_ok=True)
+        patch_file.write_text("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-VAL = 1\n+VAL = 42\n", encoding="utf-8")
+
+        applied = self.rpc(
+            11,
+            "tools/call",
+            {"name": "app_apply_patch", "arguments": {"repo_path": str(repo), "patch_path": str(patch_file), "reverse": False}},
+        )["structuredContent"]
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(target_file.read_text(encoding="utf-8"), "VAL = 42\n")
+
+        reverted = self.rpc(
+            12,
+            "tools/call",
+            {"name": "app_apply_patch", "arguments": {"repo_path": str(repo), "patch_path": str(patch_file), "reverse": True}},
+        )["structuredContent"]
+        self.assertTrue(reverted["ok"], reverted)
+        self.assertEqual(target_file.read_text(encoding="utf-8"), "VAL = 1\n")
 
 
 if __name__ == "__main__":
